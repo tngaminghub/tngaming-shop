@@ -2,7 +2,6 @@ from datetime import datetime
 import json
 import os
 import random
-import re
 import urllib.parse
 import urllib.request
 from flask import Flask, flash, jsonify, redirect, render_template_string, request, session, url_for
@@ -22,9 +21,21 @@ DEFAULT_BANK = os.environ.get('VIETQR_BANK', 'MB')
 DEFAULT_ACC_NO = os.environ.get('VIETQR_ACC_NO', '0383549256')
 DEFAULT_ACC_NAME = os.environ.get('VIETQR_ACC_NAME', 'NGUYEN VAN TIEN')
 
-# Cấu hình Web API Webhook tự động cộng tiền
-WEBHOOK_API_KEY = os.environ.get('BANK_WEBHOOK_API_KEY', 'tn_gaming_webhook_secret_2026')
-processed_tx_ids = set()
+# Khoảng số dư ngẫu nhiên cho mỗi tài khoản đăng ký mới (VNĐ)
+MIN_RANDOM_BALANCE = 5000
+MAX_RANDOM_BALANCE = 50000
+RANDOM_BALANCE_STEP = 1000
+
+
+def generate_unique_random_balance(existing_users: dict) -> int:
+  """Sinh số dư ngẫu nhiên cho tài khoản mới, ưu tiên khác các tài khoản hiện có."""
+  used_balances = {u.get('balance') for u in existing_users.values()}
+  candidates = list(range(MIN_RANDOM_BALANCE, MAX_RANDOM_BALANCE + 1, RANDOM_BALANCE_STEP))
+  random.shuffle(candidates)
+  for val in candidates:
+    if val not in used_balances:
+      return val
+  return random.choice(candidates)
 
 
 def send_telegram_notification(message):
@@ -43,25 +54,6 @@ def send_telegram_notification(message):
     print(f"Lỗi gửi Telegram: {e}")
 
 
-def extract_username_from_content(content: str, known_users: dict):
-  """Tách tên user từ nội dung CK dạng 'NAP PLAYER1' hoặc 'NAP_PLAYER1'."""
-  if not content:
-    return None
-  upper_text = content.upper()
-
-  match = re.search(r"\bNAP[_\-\s]*([A-Z0-9_]+)\b", upper_text)
-  if match:
-    candidate = match.group(1).lower()
-    if candidate in known_users:
-      return candidate
-
-  for uname in known_users:
-    if re.search(rf"\b{re.escape(uname.upper())}\b", upper_text):
-      return uname
-
-  return None
-
-
 users = {
     'admin': {
         'password': '123',
@@ -73,7 +65,7 @@ users = {
         'password': '123',
         'role': 'user',
         'balance': 50050,
-        'total_deposited': 100000,
+        'total_deposited': 50050,
     },
 }
 
@@ -981,7 +973,7 @@ BASE_HTML = """
         </div>
         {% if 'username' in session and session['username'] in users %}
             <a href="#" style="background: rgba(16, 185, 129, 0.15); border-color: rgba(16, 185, 129, 0.4); color: #6ee7b7;">
-                💰 Số dư: {{ "{:,.0f}".format(users[session['username']]['balance']) }}đ
+                💰 Số dư cố định: {{ "{:,.0f}".format(users[session['username']]['balance']) }}đ
             </a>
             <a href="/">🏠 Trang chủ Shop</a>
             <a href="/lich-su">📜 Lịch sử giao dịch</a>
@@ -1000,7 +992,7 @@ BASE_HTML = """
         <div class="notice-banner">
             <span class="notice-badge">⚡ Thông báo VIP Pro</span><br>
             <b>100% ACC TN GAMING ROBLOX ĐỀU LÀ ROBLOX QUỐC TẾ.</b><br>
-            Khi đăng nhập tài khoản Roblox, hệ thống có thể yêu cầu xác minh 2 bước (2FA). Hãy tạo sẵn mã Backup Code để nhận acc tự động nhanh gọn nhất!
+            Mỗi tài khoản sở hữu số dư ngẫu nhiên riêng biệt và được khóa cố định không chỉnh sửa. Khi đăng nhập Roblox có 2FA, hãy tạo sẵn mã Backup Code để nhận acc nhanh gọn nhất!
         </div>
 
         <div class="social-grid">
@@ -1111,16 +1103,16 @@ def index():
   if len(visitors_history) > 50:
     visitors_history.pop()
 
-  sorted_users = sorted(users.items(), key=lambda x: x[1].get('total_deposited', 0), reverse=True)
+  sorted_users = sorted(users.items(), key=lambda x: x[1].get('balance', 0), reverse=True)
   top_html = ''
   rank = 1
   for uname, udata in sorted_users:
-    if udata.get('total_deposited', 0) > 0:
+    if udata.get('balance', 0) > 0:
       medal = '🥇' if rank == 1 else ('🥈' if rank == 2 else ('🥉' if rank == 3 else f'#{rank}'))
-      top_html += f'<div class="top-user-item"><span><b>{medal}</b> {uname}</span><span style="color: var(--neon-gold); font-weight: 700;">{udata.get("total_deposited", 0):,}đ</span></div>'
+      top_html += f'<div class="top-user-item"><span><b>{medal}</b> {uname}</span><span style="color: var(--neon-gold); font-weight: 700;">{udata.get("balance", 0):,}đ</span></div>'
       rank += 1
   if not top_html:
-    top_html = '<p style="color: var(--text-muted); text-align: center; font-size: 13px; margin:8px 0;">Chưa có dữ liệu nạp tiền.</p>'
+    top_html = '<p style="color: var(--text-muted); text-align: center; font-size: 13px; margin:8px 0;">Chưa có dữ liệu số dư.</p>'
 
   chat_html = ''
   if 'username' in session and session.get('role') != 'admin':
@@ -1228,25 +1220,25 @@ def index():
   nap_html = ''
   if 'username' in session and session.get('role') != 'admin':
     curr_username = session['username']
+    curr_balance = users[curr_username].get('balance', 0)
     suggest_note = f'NAP {curr_username.upper()}'
     qr_bank = DEFAULT_BANK or 'MB'
     qr_stk = DEFAULT_ACC_NO or '0383549256'
     qr_name = DEFAULT_ACC_NAME or 'NGUYEN VAN TIEN'
     nap_html = f'''
     <div class="card" style="border-color: rgba(16, 185, 129, 0.38);">
-        <h3 class="vip-title" style="margin:0 0 10px 0; font-size:18px;">🏦 NẠP TIỀN VIETQR SIÊU TỐC</h3>
+        <h3 class="vip-title" style="margin:0 0 10px 0; font-size:18px;">🏦 THÔNG TIN VIETQR & SỐ DƯ TÀI KHOẢN</h3>
 
         <div class="bank-locked-box">
-            <div>Ngân hàng: <b style="color:var(--neon-gold);">{qr_bank}</b></div>
-            <div>Số tài khoản: <b style="color:#34d399;">{qr_stk}</b></div>
-            <div>Chủ tài khoản: <b>{qr_name}</b></div>
+            <div>Tài khoản: <b>{curr_username}</b> • Số dư cố định: <b style="color:#34d399;">{curr_balance:,}đ</b> (Không thể chỉnh sửa)</div>
+            <div>Ngân hàng: <b style="color:var(--neon-gold);">{qr_bank}</b> • STK: <b style="color:#34d399;">{qr_stk}</b> • Chủ TK: <b>{qr_name}</b></div>
         </div>
 
         <input type="hidden" id="bank" value="{qr_bank}">
         <input type="hidden" id="accNo" value="{qr_stk}">
         <input type="hidden" id="accName" value="{qr_name}">
 
-        <label class="field-label">Số Tiền Muốn Nạp (VNĐ)</label>
+        <label class="field-label">Số Tiền Trên Mã QR (VNĐ)</label>
         <input type="number" id="amount" value="50000" min="1000" step="1000" placeholder="VD: 50000">
 
         <div class="quick-amounts">
@@ -1272,28 +1264,6 @@ def index():
                 <button type="button" class="btn-sub btn-download" onclick="taiAnhQR()">Tải ảnh QR</button>
             </div>
         </div>
-
-        <form action="/nap-the" method="POST" style="margin-top: 22px; border-top: 1px dashed rgba(148, 163, 184, 0.22); padding-top: 16px;">
-            <h4 style="color: var(--neon-gold); margin: 0 0 8px 0; font-size: 15px;">💳 Gửi Thẻ Cào (Duyệt Tay)</h4>
-            <label class="field-label">Nhà mạng:</label>
-            <select name="telco">
-                <option value="VIETTEL">Viettel</option>
-                <option value="MOBIFONE">Mobifone</option>
-                <option value="VINAPHONE">Vinaphone</option>
-            </select>
-            <label class="field-label">Mệnh giá:</label>
-            <select name="amount">
-                <option value="10000">10.000 đ</option>
-                <option value="20000">20.000 đ</option>
-                <option value="50000">50.000 đ</option>
-                <option value="100000">100.000 đ</option>
-                <option value="200000">200.000 đ</option>
-                <option value="500000">500.000 đ</option>
-            </select>
-            <input type="text" name="code" placeholder="Mã thẻ cào" required>
-            <input type="text" name="serial" placeholder="Số Serial" required>
-            <button type="submit" class="btn" style="margin-top: 6px;">GỬI THẺ CÀO DUYỆT</button>
-        </form>
     </div>
     '''
 
@@ -1325,7 +1295,7 @@ def index():
 
           <div>
               <div class="card" style="border-color: rgba(251, 191, 36, 0.38);">
-                  <h3 class="vip-title" style="text-align:center; margin:0 0 12px 0; font-size:18px;">🏆 TOP NẠP TIỀN</h3>
+                  <h3 class="vip-title" style="text-align:center; margin:0 0 12px 0; font-size:18px;">🏆 BẢNG XẾP HẠNG SỐ DƯ</h3>
                   {top_html}
               </div>
               {chat_html}
@@ -1445,75 +1415,6 @@ def index():
 
   content += js_template
   return render_template_string(BASE_HTML, content=content, users=users)
-
-
-@app.route('/api/webhook/bank-topup', methods=['POST'])
-def webhook_bank_topup():
-  auth_header = request.headers.get('Authorization', '')
-  expected_token = f"Apikey {WEBHOOK_API_KEY}"
-  query_key = request.args.get('api_key', '')
-
-  if auth_header != expected_token and query_key != WEBHOOK_API_KEY:
-    return jsonify({'success': False, 'message': 'Unauthorized'}), 401
-
-  data = request.get_json(silent=True) or {}
-
-  tx_id = str(
-      data.get('id')
-      or data.get('transaction_id')
-      or data.get('referenceCode')
-      or ''
-  ).strip()
-  transfer_type = str(data.get('transferType', 'in')).lower().strip()
-  amount = data.get('transferAmount', data.get('amount', 0))
-  content = str(
-      data.get('content')
-      or data.get('description')
-      or data.get('memo')
-      or ''
-  ).strip()
-
-  if transfer_type and transfer_type != 'in':
-    return jsonify({'success': True, 'message': 'Bỏ qua giao dịch tiền ra'}), 200
-
-  try:
-    amount_int = int(float(amount))
-  except (TypeError, ValueError):
-    return jsonify({'success': False, 'message': 'Số tiền không hợp lệ'}), 400
-
-  if amount_int <= 0:
-    return jsonify({'success': False, 'message': 'Số tiền phải lớn hơn 0'}), 400
-
-  if tx_id and tx_id in processed_tx_ids:
-    return jsonify({'success': True, 'message': 'Giao dịch đã được xử lý trước đó'}), 200
-
-  username = extract_username_from_content(content, users)
-  if not username:
-    return jsonify({
-        'success': True,
-        'message': f'Không tìm thấy user khớp trong nội dung: {content}'
-    }), 200
-
-  users[username]['balance'] = users[username].get('balance', 0) + amount_int
-  users[username]['total_deposited'] = users[username].get('total_deposited', 0) + amount_int
-
-  if tx_id:
-    processed_tx_ids.add(tx_id)
-
-  send_telegram_notification(
-      f"✅ <b>Nạp VietQR tự động thành công — TN GAMING ROBLOX!</b>\n"
-      f"User: <b>{username}</b>\n"
-      f"Số tiền: <b>+{amount_int:,}đ</b>\n"
-      f"Số dư mới: <b>{users[username]['balance']:,}đ</b>\n"
-      f"Nội dung: <code>{content}</code>"
-  )
-
-  return jsonify({
-      'success': True,
-      'user': username,
-      'credited': amount_int,
-      'new_balance': users[username]['balance']
-  }), 200
 
 
 @app.route('/dat-cay-thue/<int:ct_id>', methods=['GET', 'POST'])
@@ -1655,12 +1556,19 @@ def register():
     elif username in users:
       flash('Tài khoản đã tồn tại!')
     else:
-      users[username] = {'password': password, 'role': 'user', 'balance': 0, 'total_deposited': 0}
-      flash('Đăng ký thành công!')
+      assigned_balance = generate_unique_random_balance(users)
+      users[username] = {
+          'password': password,
+          'role': 'user',
+          'balance': assigned_balance,
+          'total_deposited': assigned_balance,
+      }
+      flash(f'Đăng ký thành công! Tài khoản của bạn nhận được số dư ngẫu nhiên: {assigned_balance:,}đ (cố định, không chỉnh sửa).')
       return redirect(url_for('login'))
   content = '''
   <div class="card" style="max-width: 440px; margin: 12px auto; border-color: rgba(34, 211, 238, 0.35);">
       <h2 class="cyber-title" style="text-align: center; margin-top:0;">📝 ĐĂNG KÝ TÀI KHOẢN</h2>
+      <p style="color: var(--text-muted); font-size: 12.5px; text-align: center; margin-top:0;">Mỗi tài khoản mới sẽ được cấp ngẫu nhiên một mức số dư riêng biệt.</p>
       <form method="POST">
           <label class="field-label">Tài khoản:</label>
           <input type="text" name="username" placeholder="Chọn tên tài khoản..." required>
@@ -1717,49 +1625,6 @@ def toggle_coupon(coupon_id):
     if c['id'] == coupon_id:
       c['is_active'] = not c.get('is_active', True)
       flash('Đã cập nhật trạng thái mã giảm giá!')
-      break
-  return redirect(url_for('admin'))
-
-
-@app.route('/nap-the', methods=['POST'])
-def nap_the():
-  if 'username' not in session:
-    return redirect(url_for('login'))
-  cards_queue.append({
-      'id': len(cards_queue) + 1,
-      'user': session['username'],
-      'type': request.form['telco'],
-      'info': f"Seri: {request.form['serial']}",
-      'amount': int(request.form['amount']),
-      'status': 'Đang chờ Admin duyệt'
-  })
-  send_telegram_notification(f"💳 <b>Thẻ cào mới — TN GAMING ROBLOX!</b>\nUser: {session['username']}\nTrị giá: {int(request.form['amount']):,}đ")
-  flash('Đã gửi thẻ chờ duyệt!')
-  return redirect(url_for('index'))
-
-
-@app.route('/admin/duyet-the/<int:card_id>', methods=['POST'])
-def duyet_the(card_id):
-  if 'username' not in session or session.get('role') != 'admin':
-    return redirect(url_for('index'))
-  for c in cards_queue:
-    if c['id'] == card_id and c['status'] == 'Đang chờ Admin duyệt':
-      c['status'] = 'Thành công'
-      users[c['user']]['balance'] += c['amount']
-      users[c['user']]['total_deposited'] = users[c['user']].get('total_deposited', 0) + c['amount']
-      flash('Đã duyệt thẻ!')
-      break
-  return redirect(url_for('admin'))
-
-
-@app.route('/admin/huy-the/<int:card_id>', methods=['POST'])
-def huy_the(card_id):
-  if 'username' not in session or session.get('role') != 'admin':
-    return redirect(url_for('index'))
-  for c in cards_queue:
-    if c['id'] == card_id:
-      c['status'] = 'Đã hủy'
-      flash('Đã hủy thẻ!')
       break
   return redirect(url_for('admin'))
 
@@ -1882,14 +1747,6 @@ def admin():
       flash('Đã tạo mã giảm giá!')
     return redirect(url_for('admin'))
 
-  if request.method == 'POST' and 'bonus_user' in request.form:
-    target = request.form['target_username'].strip()
-    amount = int(request.form['bonus_amount'])
-    if target in users:
-      users[target]['balance'] += amount
-      flash(f'Đã cộng {amount:,}đ cho {target}!')
-    return redirect(url_for('admin'))
-
   if request.method == 'POST' and 'reply_msg' in request.form:
     target_user = request.form['target_user']
     reply_text = request.form['reply_text'].strip()
@@ -1932,18 +1789,6 @@ def admin():
       '''
       for cu in chat_users
   ])
-
-  cards_html = ''.join([
-      f'''
-      <div class="card" style="background: var(--bg-input); margin-bottom: 12px;">
-          <p style="margin:0 0 6px 0;"><b>User:</b> {c["user"]} • <b>{c["type"]}</b> • <span style="color: var(--neon-gold); font-weight:700;">{c["amount"]:,}đ</span></p>
-          <p style="margin:0 0 6px 0; font-size:13px; color:var(--text-muted);"><b>Info:</b> {c["info"]}</p>
-          <p style="margin:0; font-size:13px;"><b>Trạng thái:</b> <span style="color: #34d399; font-weight:700;">{c["status"]}</span></p>
-          {('<div style="display:flex; gap:8px; margin-top:10px;"><form action="/admin/duyet-the/' + str(c["id"]) + '" method="POST" style="margin:0; flex:1;"><button type="submit" class="btn btn-emerald" style="padding:8px; font-size:12px;">✔️ DUYỆT</button></form><form action="/admin/huy-the/' + str(c["id"]) + '" method="POST" style="margin:0; flex:1;"><button type="submit" class="btn" style="padding:8px; font-size:12px;">❌ HỦY</button></form></div>' if c['status'] == 'Đang chờ Admin duyệt' else '')}
-      </div>
-      '''
-      for c in cards_queue
-  ]) if cards_queue else '<p style="color: var(--text-muted); font-size: 13px; margin:0;">Không có thẻ cào chờ duyệt.</p>'
 
   checked_attr = 'checked' if cay_thue_status['is_ready'] else ''
 
@@ -2019,23 +1864,9 @@ def admin():
       <div style="background: var(--bg-input); border:1px solid var(--border-subtle); padding: 12px; border-radius: 12px;">{coupons_html if coupons_html else '<p style="color:var(--text-muted); margin:0;">Trống.</p>'}</div>
   </div>
 
-  <div class="card" style="border-color: rgba(16, 185, 129, 0.35);">
-      <h3 class="cyber-title" style="margin:0 0 8px 0; font-size:17px;">💰 Cộng Tiền User</h3>
-      <form method="POST">
-          <input type="text" name="target_username" placeholder="Tên user..." required>
-          <input type="number" name="bonus_amount" placeholder="Số tiền cộng..." required>
-          <button type="submit" name="bonus_user" class="btn btn-emerald" style="margin-top: 6px;">CỘNG TIỀN NGAY</button>
-      </form>
-  </div>
-
   <div class="card" style="border-color: rgba(34, 211, 238, 0.35);">
       <h3 class="cyber-title" style="margin:0 0 10px 0; font-size:17px;">💬 Tin Nhắn Khách Hàng</h3>
       {chat_admin_html if chat_admin_html else '<p style="color:var(--text-muted); margin:0;">Chưa có tin nhắn nào.</p>'}
-  </div>
-
-  <div class="card" style="border-color: rgba(251, 191, 36, 0.35);">
-      <h3 class="vip-title" style="margin:0 0 10px 0; font-size:17px;">📋 Quản Lý Thẻ Cào</h3>
-      {cards_html}
   </div>
   '''
   return render_template_string(BASE_HTML, content=admin_content, users=users)
