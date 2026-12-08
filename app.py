@@ -16,10 +16,10 @@ app.config['UPLOAD_FOLDER'] = UPLOAD_FOLDER
 TELEGRAM_BOT_TOKEN = os.environ.get('TELEGRAM_BOT_TOKEN', '8818555905:AAGFfnQhNpSQ0jC20X5IsZ0WVAVQImJVkM4')
 TELEGRAM_CHAT_ID = os.environ.get('TELEGRAM_CHAT_ID', '8976860826')
 
-# Thông tin mặc định tự động điền cho VietQR (có thể đổi qua Environment trên Render)
+# Cấu hình tài khoản nhận VietQR (có thể đặt qua Environment trên Render)
 DEFAULT_BANK = os.environ.get('VIETQR_BANK', 'MB')
-DEFAULT_ACC_NO = os.environ.get('VIETQR_ACC_NO', '')
-DEFAULT_ACC_NAME = os.environ.get('VIETQR_ACC_NAME', '')
+DEFAULT_ACC_NO = os.environ.get('VIETQR_ACC_NO', '0383549256')
+DEFAULT_ACC_NAME = os.environ.get('VIETQR_ACC_NAME', 'NGUYEN VAN TIEN')
 
 
 def send_telegram_notification(message):
@@ -167,7 +167,6 @@ BASE_HTML = """
         .modal-body { overflow-y: auto; margin-top: 10px; display: flex; flex-direction: column; gap: 12px; }
         .modal-body img { width: 100%; max-height: 320px; object-fit: contain; border-radius: 8px; border: 1px solid var(--border-color); background: #0b0c10; }
 
-        /* VietQR Box */
         .qr-box { display: none; margin-top: 18px; text-align: center; background: #fff; color: #111; padding: 16px; border-radius: 12px; }
         .qr-box img { width: 100%; max-width: 260px; border-radius: 8px; display: block; margin: 0 auto; }
         .qr-details { text-align: left; font-size: 13px; margin-top: 10px; background: #f4f6f8; padding: 10px; border-radius: 8px; line-height: 1.6; }
@@ -350,41 +349,30 @@ def index():
   if 'username' in session and session.get('role') != 'admin':
     curr_username = session['username']
     suggest_note = f'NAP {curr_username.upper()}'
+    qr_bank = DEFAULT_BANK or 'MB'
+    qr_stk = DEFAULT_ACC_NO or '0383549256'
+    qr_name = DEFAULT_ACC_NAME or 'NGUYEN VAN TIEN'
     nap_html = f'''
     <div class="card" style="border: 1px solid var(--success);">
         <h3 class="rgb-text" style="margin-top:0;">🏦 Tạo Mã QR Ngân Hàng</h3>
 
-        <label style="font-size: 13px; color: var(--text-secondary);">Chọn Ngân Hàng</label>
-        <select id="bank">
-            <option value="MB">MB Bank (Quân Đội)</option>
-            <option value="VCB">Vietcombank</option>
-            <option value="TCB">Techcombank</option>
-            <option value="BIDV">BIDV</option>
-            <option value="ICB">VietinBank</option>
-            <option value="ACB">ACB</option>
-            <option value="TPB">TPBank</option>
-            <option value="VPB">VPBank</option>
-            <option value="MSB">MSB</option>
-            <option value="VIB">VIB</option>
-            <option value="SHB">SHB</option>
-            <option value="OCB">OCB</option>
-            <option value="CAKE">CAKE by VPBank</option>
-            <option value="TIMO">Timo</option>
-        </select>
+        <div style="background:#12131c; padding:12px 14px; border-radius:10px; border:1px solid var(--border-color); font-size:13px; line-height:1.7; margin-bottom:10px;">
+            <div>Ngân hàng: <b style="color:var(--accent);">{qr_bank}</b></div>
+            <div>Số tài khoản: <b style="color:var(--success);">{qr_stk}</b></div>
+            <div>Chủ tài khoản: <b>{qr_name}</b></div>
+        </div>
 
-        <label style="font-size: 13px; color: var(--text-secondary);">Số Tài Khoản</label>
-        <input type="text" id="accNo" placeholder="Nhập số tài khoản nhận tiền">
+        <input type="hidden" id="bank" value="{qr_bank}">
+        <input type="hidden" id="accNo" value="{qr_stk}">
+        <input type="hidden" id="accName" value="{qr_name}">
 
-        <label style="font-size: 13px; color: var(--text-secondary);">Tên Chủ Tài Khoản (Không dấu)</label>
-        <input type="text" id="accName" placeholder="VD: NGUYEN VAN TIEN">
-
-        <label style="font-size: 13px; color: var(--text-secondary);">Số Tiền (VNĐ - Có thể bỏ trống)</label>
-        <input type="number" id="amount" value="50000" placeholder="VD: 50000">
+        <label style="font-size: 13px; color: var(--text-secondary);">Số Tiền (VNĐ)</label>
+        <input type="number" id="amount" value="50000" min="1000" step="1000" placeholder="VD: 50000">
 
         <label style="font-size: 13px; color: var(--text-secondary);">Nội Dung Chuyển Khoản</label>
-        <input type="text" id="memo" value="{suggest_note}" placeholder="VD: NAP12345">
+        <input type="text" id="memo" value="{suggest_note}" placeholder="VD: {suggest_note}">
 
-        <button type="button" onclick="taoMaQR()" style="width:100%; padding:13px; margin-top:14px; background:#00e676; color:#000; font-weight:bold; border:none; border-radius:8px; font-size:15px; cursor:pointer;">
+        <button type="button" onclick="taoMaQR()" style="width:100%; padding:13px; margin-top:12px; background:#00e676; color:#000; font-weight:bold; border:none; border-radius:8px; font-size:15px; cursor:pointer;">
             TẠO MÃ QR NGAY
         </button>
 
@@ -416,26 +404,14 @@ def index():
 
   js_template = """
   <script>
-  const INIT_BANK = "__DEFAULT_BANK__";
-  const INIT_ACC_NO = "__DEFAULT_ACC_NO__";
-  const INIT_ACC_NAME = "__DEFAULT_ACC_NAME__";
+  let currentQrUrl = "";
 
   (function initQrForm() {
-      const bankEl = document.getElementById("bank");
       const accNoEl = document.getElementById("accNo");
-      const accNameEl = document.getElementById("accName");
-      if (!bankEl || !accNoEl || !accNameEl) return;
-
-      bankEl.value = localStorage.getItem("saved_bank") || INIT_BANK || "MB";
-      accNoEl.value = localStorage.getItem("saved_accNo") || INIT_ACC_NO || "";
-      accNameEl.value = localStorage.getItem("saved_accName") || INIT_ACC_NAME || "";
-
-      if (accNoEl.value.trim()) {
+      if (accNoEl && accNoEl.value.trim()) {
           taoMaQR();
       }
   })();
-
-  let currentQrUrl = "";
 
   function taoMaQR() {
       const bankEl = document.getElementById("bank");
@@ -445,20 +421,16 @@ def index():
       const memoEl = document.getElementById("memo");
       if (!bankEl || !accNoEl) return;
 
-      const bank = bankEl.value;
+      const bank = bankEl.value.trim();
       const accNo = accNoEl.value.trim();
       const accName = (accNameEl ? accNameEl.value.trim().toUpperCase() : "");
       const amount = (amountEl ? amountEl.value.trim() : "");
       const memo = (memoEl ? memoEl.value.trim() : "");
 
       if (!accNo) {
-          alert("Vui lòng nhập Số tài khoản!");
+          alert("Chưa cấu hình Số tài khoản!");
           return;
       }
-
-      localStorage.setItem("saved_bank", bank);
-      localStorage.setItem("saved_accNo", accNo);
-      localStorage.setItem("saved_accName", accName);
 
       let url = `https://img.vietqr.io/image/${bank}-${accNo}-compact2.png?`;
       const params = [];
@@ -531,12 +503,7 @@ def index():
   </script>
   """
 
-  content += (
-      js_template
-      .replace("__DEFAULT_BANK__", DEFAULT_BANK.replace('"', ''))
-      .replace("__DEFAULT_ACC_NO__", DEFAULT_ACC_NO.replace('"', ''))
-      .replace("__DEFAULT_ACC_NAME__", DEFAULT_ACC_NAME.replace('"', ''))
-  )
+  content += js_template
   return render_template_string(BASE_HTML, content=content, users=users)
 
 
