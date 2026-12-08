@@ -16,21 +16,10 @@ app.config['UPLOAD_FOLDER'] = UPLOAD_FOLDER
 TELEGRAM_BOT_TOKEN = os.environ.get('TELEGRAM_BOT_TOKEN', '8818555905:AAGFfnQhNpSQ0jC20X5IsZ0WVAVQImJVkM4')
 TELEGRAM_CHAT_ID = os.environ.get('TELEGRAM_CHAT_ID', '8976860826')
 
-# Cấu hình VietQR
-VIETQR_BANK_ID = os.environ.get('VIETQR_BANK_ID', 'MB')
-VIETQR_ACCOUNT_NO = os.environ.get('VIETQR_ACCOUNT_NO', '0383549256')
-VIETQR_ACCOUNT_NAME = os.environ.get('VIETQR_ACCOUNT_NAME', 'NGUYEN VAN TIEN')
-VIETQR_TEMPLATE = os.environ.get('VIETQR_TEMPLATE', 'compact2')
-
-
-def build_vietqr_url(amount, add_info):
-  clean_amount = max(0, int(amount or 0))
-  clean_info = urllib.parse.quote((add_info or '').strip())
-  clean_name = urllib.parse.quote(VIETQR_ACCOUNT_NAME.strip())
-  return (
-      f"https://img.vietqr.io/image/{VIETQR_BANK_ID}-{VIETQR_ACCOUNT_NO}-{VIETQR_TEMPLATE}.png"
-      f"?amount={clean_amount}&addInfo={clean_info}&accountName={clean_name}"
-  )
+# Thông tin mặc định tự động điền cho VietQR (có thể đổi qua Environment trên Render)
+DEFAULT_BANK = os.environ.get('VIETQR_BANK', 'MB')
+DEFAULT_ACC_NO = os.environ.get('VIETQR_ACC_NO', '')
+DEFAULT_ACC_NAME = os.environ.get('VIETQR_ACC_NAME', '')
 
 
 def send_telegram_notification(message):
@@ -177,6 +166,15 @@ BASE_HTML = """
         .close-modal { position: absolute; top: 10px; right: 15px; font-size: 24px; color: white; cursor: pointer; background: none; border: none; z-index: 10; }
         .modal-body { overflow-y: auto; margin-top: 10px; display: flex; flex-direction: column; gap: 12px; }
         .modal-body img { width: 100%; max-height: 320px; object-fit: contain; border-radius: 8px; border: 1px solid var(--border-color); background: #0b0c10; }
+
+        /* VietQR Box */
+        .qr-box { display: none; margin-top: 18px; text-align: center; background: #fff; color: #111; padding: 16px; border-radius: 12px; }
+        .qr-box img { width: 100%; max-width: 260px; border-radius: 8px; display: block; margin: 0 auto; }
+        .qr-details { text-align: left; font-size: 13px; margin-top: 10px; background: #f4f6f8; padding: 10px; border-radius: 8px; line-height: 1.6; }
+        .btn-row { display: flex; gap: 10px; margin-top: 12px; }
+        .btn-sub { flex: 1; padding: 10px; border: none; border-radius: 8px; font-weight: bold; cursor: pointer; font-size: 13px; }
+        .btn-download { background: #0068ff; color: #fff; }
+        .btn-copy { background: #333; color: #fff; }
     </style>
 </head>
 <body>
@@ -190,7 +188,7 @@ BASE_HTML = """
 
     <div class="drawer" id="mobileDrawer">
         <button class="drawer-close" onclick="toggleDrawer()">✕</button>
-        {% if 'username' in session %}
+        {% if 'username' in session and session['username'] in users %}
             <a href="#" style="background: rgba(46,213,115,0.2); color: var(--success);">Số dư: {{ "{:,.0f}".format(users[session['username']]['balance']) }}đ</a>
             <a href="/lich-su">📜 Lịch sử giao dịch</a>
             <a href="/doi-mat-khau">🔒 Đổi mật khẩu</a>
@@ -352,50 +350,55 @@ def index():
   if 'username' in session and session.get('role') != 'admin':
     curr_username = session['username']
     suggest_note = f'NAP {curr_username.upper()}'
-    default_qr_url = build_vietqr_url(10000, suggest_note)
     nap_html = f'''
     <div class="card" style="border: 1px solid var(--success);">
-        <h3 class="rgb-text" style="margin-top:0;">⚡ NẠP TIỀN VIETQR</h3>
+        <h3 class="rgb-text" style="margin-top:0;">🏦 Tạo Mã QR Ngân Hàng</h3>
 
-        <div style="background: #12131c; padding: 14px; border-radius: 10px; border: 1px solid var(--border-color);">
-            <label style="font-size: 13px; color: var(--text-secondary);">Số tiền muốn nạp (VNĐ):</label>
-            <input type="number" id="qr-amount" value="10000" min="1000" step="1000" placeholder="VD: 10000">
+        <label style="font-size: 13px; color: var(--text-secondary);">Chọn Ngân Hàng</label>
+        <select id="bank">
+            <option value="MB">MB Bank (Quân Đội)</option>
+            <option value="VCB">Vietcombank</option>
+            <option value="TCB">Techcombank</option>
+            <option value="BIDV">BIDV</option>
+            <option value="ICB">VietinBank</option>
+            <option value="ACB">ACB</option>
+            <option value="TPB">TPBank</option>
+            <option value="VPB">VPBank</option>
+            <option value="MSB">MSB</option>
+            <option value="VIB">VIB</option>
+            <option value="SHB">SHB</option>
+            <option value="OCB">OCB</option>
+            <option value="CAKE">CAKE by VPBank</option>
+            <option value="TIMO">Timo</option>
+        </select>
 
-            <label style="font-size: 13px; color: var(--text-secondary);">Nội dung chuyển khoản:</label>
-            <input type="text" id="qr-note" value="{suggest_note}" placeholder="Nhập nội dung chuyển khoản...">
+        <label style="font-size: 13px; color: var(--text-secondary);">Số Tài Khoản</label>
+        <input type="text" id="accNo" placeholder="Nhập số tài khoản nhận tiền">
 
-            <button type="button" onclick="generateVietQR()" style="width:100%; background:#00c853; color:#fff; border:none; padding:12px; border-radius:8px; font-weight:700; font-size:14px; cursor:pointer; margin-top:8px;">
-                TẠO MÃ QR NGAY
-            </button>
-        </div>
+        <label style="font-size: 13px; color: var(--text-secondary);">Tên Chủ Tài Khoản (Không dấu)</label>
+        <input type="text" id="accName" placeholder="VD: NGUYEN VAN TIEN">
 
-        <div id="vietqr-box" style="background:#ffffff; color:#111827; border-radius:14px; padding:18px; margin-top:16px; text-align:center; box-shadow: 0 8px 24px rgba(0,0,0,0.35);">
-            <div style="font-weight:800; font-size:22px; letter-spacing:1px; color:#d90429; margin-bottom:8px;">
-                V<span style="font-size:16px;">IET</span>QR
-            </div>
+        <label style="font-size: 13px; color: var(--text-secondary);">Số Tiền (VNĐ - Có thể bỏ trống)</label>
+        <input type="number" id="amount" value="50000" placeholder="VD: 50000">
 
-            <img id="vietqr-img" src="{default_qr_url}" alt="VietQR" style="width:100%; max-width:290px; border-radius:10px; display:block; margin:0 auto;">
+        <label style="font-size: 13px; color: var(--text-secondary);">Nội Dung Chuyển Khoản</label>
+        <input type="text" id="memo" value="{suggest_note}" placeholder="VD: NAP12345">
 
-            <div style="background:#f3f4f6; border-radius:10px; padding:12px 14px; text-align:left; margin-top:14px; font-size:13px; line-height:1.7;">
-                <div>Ngân hàng: <b id="info-bank">{VIETQR_BANK_ID}</b></div>
-                <div>STK: <b id="info-stk">{VIETQR_ACCOUNT_NO}</b></div>
-                <div>Chủ TK: <b id="info-name">{VIETQR_ACCOUNT_NAME}</b></div>
-                <div>Số tiền: <b id="info-amount" style="color:#e11d48;">10.000đ</b></div>
-                <div>Nội dung: <b id="info-note" style="color:#2563eb;">{suggest_note}</b></div>
-            </div>
+        <button type="button" onclick="taoMaQR()" style="width:100%; padding:13px; margin-top:14px; background:#00e676; color:#000; font-weight:bold; border:none; border-radius:8px; font-size:15px; cursor:pointer;">
+            TẠO MÃ QR NGAY
+        </button>
 
-            <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:14px;">
-                <button type="button" onclick="copyVietQRLink()" style="background:#374151; color:#fff; border:none; padding:11px; border-radius:8px; font-weight:600; cursor:pointer;">
-                    Sao chép link ảnh
-                </button>
-                <a id="download-qr-btn" href="{default_qr_url}" download="vietqr-{curr_username}.png" target="_blank" style="background:#0d6efd; color:#fff; text-decoration:none; padding:11px; border-radius:8px; font-weight:600; display:flex; align-items:center; justify-content:center;">
-                    Tải ảnh QR
-                </a>
+        <div class="qr-box" id="qrBox">
+            <img id="qrImage" src="" alt="Mã QR VietQR">
+            <div class="qr-details" id="qrDetails"></div>
+            <div class="btn-row">
+                <button type="button" class="btn-sub btn-copy" onclick="copyLink()">Sao chép link ảnh</button>
+                <button type="button" class="btn-sub btn-download" onclick="taiAnhQR()">Tải ảnh QR</button>
             </div>
         </div>
 
         <form action="/nap-the" method="POST" style="margin-top: 22px; border-top: 1px dashed var(--border-color); padding-top: 18px;">
-            <h4 style="color: var(--accent); margin: 0 0 12px 0; font-size: 15px;">2. Gửi Thẻ Cào (Duyệt Tay)</h4>
+            <h4 style="color: var(--accent); margin: 0 0 12px 0; font-size: 15px;">Gửi Thẻ Cào (Duyệt Tay)</h4>
             <label style="font-size: 13px; color: var(--text-secondary);">Nhà mạng:</label>
             <select name="telco"><option value="VIETTEL">Viettel</option><option value="MOBIFONE">Mobifone</option><option value="VINAPHONE">Vinaphone</option></select>
             <label style="font-size: 13px; color: var(--text-secondary);">Mệnh giá:</label>
@@ -411,68 +414,129 @@ def index():
 
   content = banner_html + nap_html + f'<div style="display: grid; grid-template-columns: 1fr; gap: 20px;"><div><h2 class="rgb-text">🔥 DANH MỤC TÀI KHOẢN</h2><div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">{products_html}</div><h2 class="rgb-text" style="margin-top: 30px;">⚔️ DỊCH VỤ CÀY THUÊ UY TÍN</h2>{status_note_box}<div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">{cay_thue_html}</div></div><div><div class="card" style="border: 1px solid var(--accent); margin-bottom: 20px;"><h3 class="rgb-text" style="text-align: center; margin-top: 0;">🏆 TOP NẠP TIỀN</h3>{top_html}</div>{chat_html}</div></div>'
 
-  content += f"""
+  js_template = """
   <script>
-  const QR_BANK_ID = "{VIETQR_BANK_ID}";
-  const QR_ACCOUNT_NO = "{VIETQR_ACCOUNT_NO}";
-  const QR_ACCOUNT_NAME = "{VIETQR_ACCOUNT_NAME}";
-  const QR_TEMPLATE = "{VIETQR_TEMPLATE}";
+  const INIT_BANK = "__DEFAULT_BANK__";
+  const INIT_ACC_NO = "__DEFAULT_ACC_NO__";
+  const INIT_ACC_NAME = "__DEFAULT_ACC_NAME__";
 
-  function buildQrUrlClient(amount, note) {{
-      const amt = Math.max(0, parseInt(amount || 0, 10));
-      const cleanNote = encodeURIComponent((note || "").trim());
-      const cleanName = encodeURIComponent(QR_ACCOUNT_NAME.trim());
-      return `https://img.vietqr.io/image/${{QR_BANK_ID}}-${{QR_ACCOUNT_NO}}-${{QR_TEMPLATE}}.png?amount=${{amt}}&addInfo=${{cleanNote}}&accountName=${{cleanName}}`;
-  }}
+  (function initQrForm() {
+      const bankEl = document.getElementById("bank");
+      const accNoEl = document.getElementById("accNo");
+      const accNameEl = document.getElementById("accName");
+      if (!bankEl || !accNoEl || !accNameEl) return;
 
-  function generateVietQR() {{
-      const amountVal = parseInt(document.getElementById("qr-amount").value || "0", 10);
-      const noteVal = document.getElementById("qr-note").value.trim() || "NAP TIEN";
-      const qrUrl = buildQrUrlClient(amountVal, noteVal);
+      bankEl.value = localStorage.getItem("saved_bank") || INIT_BANK || "MB";
+      accNoEl.value = localStorage.getItem("saved_accNo") || INIT_ACC_NO || "";
+      accNameEl.value = localStorage.getItem("saved_accName") || INIT_ACC_NAME || "";
 
-      document.getElementById("vietqr-img").src = qrUrl;
-      document.getElementById("info-amount").innerText = amountVal.toLocaleString("vi-VN") + "đ";
-      document.getElementById("info-note").innerText = noteVal;
-      document.getElementById("download-qr-btn").href = qrUrl;
-  }}
+      if (accNoEl.value.trim()) {
+          taoMaQR();
+      }
+  })();
 
-  function copyVietQRLink() {{
-      const qrUrl = document.getElementById("vietqr-img").src;
-      if (navigator.clipboard && navigator.clipboard.writeText) {{
-          navigator.clipboard.writeText(qrUrl).then(() => {{
-              alert("Đã sao chép link ảnh VietQR!");
-          }}).catch(() => {{
-              prompt("Sao chép link ảnh bên dưới:", qrUrl);
-          }});
-      }} else {{
-          prompt("Sao chép link ảnh bên dưới:", qrUrl);
-      }}
-  }}
+  let currentQrUrl = "";
 
-  function buyProduct(productId, productName, productPrice) {{
-      if (!confirm("Bạn có chắc chắn muốn mua sản phẩm: " + productName + " với giá " + productPrice.toLocaleString() + "đ không?")) {{
+  function taoMaQR() {
+      const bankEl = document.getElementById("bank");
+      const accNoEl = document.getElementById("accNo");
+      const accNameEl = document.getElementById("accName");
+      const amountEl = document.getElementById("amount");
+      const memoEl = document.getElementById("memo");
+      if (!bankEl || !accNoEl) return;
+
+      const bank = bankEl.value;
+      const accNo = accNoEl.value.trim();
+      const accName = (accNameEl ? accNameEl.value.trim().toUpperCase() : "");
+      const amount = (amountEl ? amountEl.value.trim() : "");
+      const memo = (memoEl ? memoEl.value.trim() : "");
+
+      if (!accNo) {
+          alert("Vui lòng nhập Số tài khoản!");
           return;
-      }}
-      fetch('/api/buy-product/' + productId, {{
+      }
+
+      localStorage.setItem("saved_bank", bank);
+      localStorage.setItem("saved_accNo", accNo);
+      localStorage.setItem("saved_accName", accName);
+
+      let url = `https://img.vietqr.io/image/${bank}-${accNo}-compact2.png?`;
+      const params = [];
+      if (amount) params.push(`amount=${amount}`);
+      if (memo) params.push(`addInfo=${encodeURIComponent(memo)}`);
+      if (accName) params.push(`accountName=${encodeURIComponent(accName)}`);
+
+      currentQrUrl = url + params.join("&");
+
+      document.getElementById("qrImage").src = currentQrUrl;
+      document.getElementById("qrBox").style.display = "block";
+      document.getElementById("qrDetails").innerHTML = `
+          <div>Ngân hàng: <b>${bank}</b></div>
+          <div>STK: <b>${accNo}</b></div>
+          ${accName ? `<div>Chủ TK: <b>${accName}</b></div>` : ""}
+          ${amount ? `<div>Số tiền: <b style="color:#d32f2f;">${Number(amount).toLocaleString('vi-VN')}đ</b></div>` : ""}
+          ${memo ? `<div>Nội dung: <b style="color:#0068ff;">${memo}</b></div>` : ""}
+      `;
+  }
+
+  function copyLink() {
+      if (!currentQrUrl) return;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(currentQrUrl).then(() => {
+              alert("Đã sao chép link ảnh QR!");
+          }).catch(() => {
+              prompt("Sao chép link ảnh QR:", currentQrUrl);
+          });
+      } else {
+          prompt("Sao chép link ảnh QR:", currentQrUrl);
+      }
+  }
+
+  async function taiAnhQR() {
+      if (!currentQrUrl) return;
+      try {
+          const response = await fetch(currentQrUrl);
+          const blob = await response.blob();
+          const link = document.createElement("a");
+          link.href = URL.createObjectURL(blob);
+          link.download = `QR_${document.getElementById("bank").value}_${Date.now()}.png`;
+          link.click();
+      } catch (e) {
+          window.open(currentQrUrl, "_blank");
+      }
+  }
+
+  function buyProduct(productId, productName, productPrice) {
+      if (!confirm("Bạn có chắc chắn muốn mua sản phẩm: " + productName + " với giá " + productPrice.toLocaleString() + "đ không?")) {
+          return;
+      }
+      fetch('/api/buy-product/' + productId, {
           method: 'POST',
-          headers: {{'Content-Type': 'application/json'}},
-          body: JSON.stringify({{}})
-      }})
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({})
+      })
       .then(res => res.json())
-      .then(data => {{
-          if (data.success) {{
+      .then(data => {
+          if (data.success) {
               alert("🎉 Mua thành công! Thông tin tài khoản:\\n\\n" + data.account_info + "\\n\\n(Thông tin đã được lưu vào lịch sử giao dịch)");
               window.location.reload();
-          }} else {{
+          } else {
               alert(data.message);
-          }}
-      }})
-      .catch(() => {{
+          }
+      })
+      .catch(() => {
           alert("Đã xảy ra lỗi kết nối!");
-      }});
-  }}
+      });
+  }
   </script>
   """
+
+  content += (
+      js_template
+      .replace("__DEFAULT_BANK__", DEFAULT_BANK.replace('"', ''))
+      .replace("__DEFAULT_ACC_NO__", DEFAULT_ACC_NO.replace('"', ''))
+      .replace("__DEFAULT_ACC_NAME__", DEFAULT_ACC_NAME.replace('"', ''))
+  )
   return render_template_string(BASE_HTML, content=content, users=users)
 
 
