@@ -1,34 +1,53 @@
 from datetime import datetime
+import json
 import os
-from flask import Flask, flash, jsonify, redirect, render_template_string, request, session, url_for
-import urllib.request
-import urllib.parse
 import random
+import urllib.parse
+import urllib.request
+from flask import Flask, flash, jsonify, redirect, render_template_string, request, session, url_for
 
 app = Flask(__name__)
-app.secret_key = 'ga_gaming_roblox_full_option_2026'
+app.secret_key = os.environ.get('SECRET_KEY', 'ga_gaming_roblox_full_option_2026')
 
 UPLOAD_FOLDER = 'static/uploads'
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 app.config['UPLOAD_FOLDER'] = UPLOAD_FOLDER
 
-TELEGRAM_BOT_TOKEN = '8818555905:AAGFfnQhNpSQ0jC20X5IsZ0WVAVQImJVkM4'
-TELEGRAM_CHAT_ID = '8976860826'
+TELEGRAM_BOT_TOKEN = os.environ.get('TELEGRAM_BOT_TOKEN', '8818555905:AAGFfnQhNpSQ0jC20X5IsZ0WVAVQImJVkM4')
+TELEGRAM_CHAT_ID = os.environ.get('TELEGRAM_CHAT_ID', '8976860826')
+
+# Cấu hình VietQR
+VIETQR_BANK_ID = os.environ.get('VIETQR_BANK_ID', 'MB')
+VIETQR_ACCOUNT_NO = os.environ.get('VIETQR_ACCOUNT_NO', '0383549256')
+VIETQR_ACCOUNT_NAME = os.environ.get('VIETQR_ACCOUNT_NAME', 'NGUYEN VAN TIEN')
+VIETQR_TEMPLATE = os.environ.get('VIETQR_TEMPLATE', 'compact2')
+
+
+def build_vietqr_url(amount, add_info):
+  clean_amount = max(0, int(amount or 0))
+  clean_info = urllib.parse.quote((add_info or '').strip())
+  clean_name = urllib.parse.quote(VIETQR_ACCOUNT_NAME.strip())
+  return (
+      f"https://img.vietqr.io/image/{VIETQR_BANK_ID}-{VIETQR_ACCOUNT_NO}-{VIETQR_TEMPLATE}.png"
+      f"?amount={clean_amount}&addInfo={clean_info}&accountName={clean_name}"
+  )
+
 
 def send_telegram_notification(message):
-    try:
-        url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
-        payload = {
-            'chat_id': TELEGRAM_CHAT_ID,
-            'text': message,
-            'parse_mode': 'HTML'
-        }
-        data = urllib.parse.urlencode(payload).encode('utf-8')
-        req = urllib.request.Request(url, data=data, method='POST')
-        with urllib.request.urlopen(req, timeout=5) as response:
-            pass
-    except Exception as e:
-        print(f"Lỗi gửi Telegram: {e}")
+  try:
+    url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
+    payload = {
+        'chat_id': TELEGRAM_CHAT_ID,
+        'text': message,
+        'parse_mode': 'HTML'
+    }
+    data = urllib.parse.urlencode(payload).encode('utf-8')
+    req = urllib.request.Request(url, data=data, method='POST')
+    with urllib.request.urlopen(req, timeout=5) as response:
+      pass
+  except Exception as e:
+    print(f"Lỗi gửi Telegram: {e}")
+
 
 users = {
     'admin': {
@@ -79,9 +98,9 @@ cay_thue_status = {
 private_cai_cuoc_db = []
 coupons_db = [
     {
-        'id': 1, 
-        'code': 'GIAM5K', 
-        'discount_amount': 5000, 
+        'id': 1,
+        'code': 'GIAM5K',
+        'discount_amount': 5000,
         'expiry_date': datetime.now().timestamp() + (7 * 86400),
         'max_uses': 10,
         'used_count': 0,
@@ -153,7 +172,6 @@ BASE_HTML = """
         .bottom-item { color: var(--text-secondary); text-decoration: none; font-size: 11px; display: flex; flex-direction: column; align-items: center; gap: 3px; font-weight: 500; }
         .bottom-item.active, .bottom-item:hover { color: var(--primary); }
         .bottom-item .avatar-circle { width: 32px; height: 32px; background: var(--accent); border-radius: 50%; display: flex; align-items: center; justify-content: center; color: black; font-weight: bold; margin-top: -15px; border: 2px solid #12151f; }
-        /* Modal xem ảnh đa dạng */
         .modal { display: none; position: fixed; z-index: 3000; left: 0; top: 0; width: 100%; height: 100%; background-color: rgba(0,0,0,0.85); justify-content: center; align-items: center; }
         .modal-content { background: var(--card-bg); padding: 20px; border-radius: 12px; border: 1px solid var(--border-color); max-width: 480px; width: 92%; text-align: center; position: relative; max-height: 85vh; display: flex; flex-direction: column; }
         .close-modal { position: absolute; top: 10px; right: 15px; font-size: 24px; color: white; cursor: pointer; background: none; border: none; z-index: 10; }
@@ -213,14 +231,11 @@ BASE_HTML = """
         {{ content | safe }}
     </div>
 
-    <!-- Modal xem tất cả ảnh -->
     <div id="imageModal" class="modal">
         <div class="modal-content">
             <button class="close-modal" onclick="closeImageModal()">×</button>
             <h3 id="modalTitle" style="color: var(--primary); margin-top: 0; font-size: 16px;">Tất Cả Ảnh Sản Phẩm</h3>
-            <div class="modal-body" id="modalImagesContainer">
-                <!-- Danh sách ảnh sẽ được nhét vào đây bằng JS -->
-            </div>
+            <div class="modal-body" id="modalImagesContainer"></div>
         </div>
     </div>
 
@@ -239,11 +254,10 @@ BASE_HTML = """
             document.getElementById('modalTitle').innerText = title;
             let container = document.getElementById('modalImagesContainer');
             container.innerHTML = "";
-            
             try {
                 let images = JSON.parse(imagesListJson);
                 if (images && images.length > 0) {
-                    images.forEach((imgUrl, index) => {
+                    images.forEach((imgUrl) => {
                         let imgElem = document.createElement('img');
                         imgElem.src = imgUrl;
                         container.appendChild(imgElem);
@@ -254,7 +268,6 @@ BASE_HTML = """
             } catch(e) {
                 container.innerHTML = "<p style='color: var(--primary);'>Lỗi tải danh sách ảnh.</p>";
             }
-            
             document.getElementById('imageModal').style.display = 'flex';
         }
         function closeImageModal() {
@@ -264,6 +277,7 @@ BASE_HTML = """
 </body>
 </html>
 """
+
 
 @app.route('/')
 def index():
@@ -311,12 +325,10 @@ def index():
     images_list = p.get('images', [])
     if not isinstance(images_list, list) or len(images_list) == 0 or not images_list[0]:
       images_list = ['https://i.ibb.co/Z1Yck7SH/7475196962448704520-avatar-png.png']
-    
+
     thumb_img = images_list[0]
-    import json
     images_json_str = json.dumps(images_list).replace('"', '&quot;')
-    
-    # Bấm vào ảnh sẽ truyền toàn bộ mảng ảnh vào modal để xem hết
+
     img_tag = f'<img src="{thumb_img}" onclick="openImageModal(\'{images_json_str}\', \'{pname}\')" style="width: 100%; height: 130px; object-fit: cover; border-radius: 10px; margin-bottom: 10px; border: 1px solid var(--border-color); cursor: pointer;" title="Bấm vào để xem tất cả ảnh">' if thumb_img else ''
     delete_btn = f'<div style="position: absolute; top: 15px; right: 15px;"><a href="/admin/delete/{pid}" class="btn-delete" onclick="return confirm(\'Xóa sản phẩm này?\');">🗑️ XÓA</a></div>' if session.get('role') == 'admin' else ''
 
@@ -340,39 +352,129 @@ def index():
   if 'username' in session and session.get('role') != 'admin':
     curr_username = session['username']
     suggest_note = f'NAP {curr_username.upper()}'
-    nap_html = f'<div class="card" style="border: 1px solid var(--success);"><h3 class="rgb-text" style="margin-top:0;">⚡ NẠP TIỀN</h3><div style="background: #12131c; padding: 15px; border-radius: 10px; margin-bottom: 20px; border: 1px solid var(--border-color);"><p style="margin: 0 0 8px 0; color: var(--accent); font-weight: 600;">📝 1. Chuyển khoản QR siêu tốc:</p><p style="margin: 0; font-size: 13px; color: var(--text-secondary);">Nội dung: <b style="color: var(--success); font-size: 15px;">{suggest_note}</b>. Tự động cộng tiền sau 3 giây!</p></div><div style="text-align: center; margin-bottom: 15px;"><img src="https://i.ibb.co/0pvhCGz1/zlp-1792493518267.jpg" alt="QR" style="max-width: 190px; border-radius: 10px; border: 3px solid white;"><p style="font-size: 12px; color: var(--text-secondary); margin: 8px 0 0 0;">Chủ TK: NGUYEN VAN DUONG</p></div><form action="/nap-the" method="POST" style="margin-top: 20px; border-top: 1px dashed var(--border-color); padding-top: 20px;"><h4 style="color: var(--accent); margin: 0 0 12px 0; font-size: 15px;">2. Gửi Thẻ Cào (Duyệt Tay)</h4><label style="font-size: 13px; color: var(--text-secondary);">Nhà mạng:</label><select name="telco"><option value="VIETTEL">Viettel</option><option value="MOBIFONE">Mobifone</option><option value="VINAPHONE">Vinaphone</option></select><label style="font-size: 13px; color: var(--text-secondary);">Mệnh giá:</label><select name="amount"><option value="10000">10.000 đ</option><option value="20000">20.000 đ</option><option value="50000">50.000 đ</option><option value="100000">100.000 đ</option><option value="200000">200.000 đ</option><option value="500000">500.000 đ</option></select><input type="text" name="code" placeholder="Mã thẻ cào" required><input type="text" name="serial" placeholder="Số Serial" required><button type="submit" class="btn rgb-btn" style="margin-top: 12px;">GỬI THẺ CÀO DUYỆT</button></form></div>'
+    default_qr_url = build_vietqr_url(10000, suggest_note)
+    nap_html = f'''
+    <div class="card" style="border: 1px solid var(--success);">
+        <h3 class="rgb-text" style="margin-top:0;">⚡ NẠP TIỀN VIETQR</h3>
+
+        <div style="background: #12131c; padding: 14px; border-radius: 10px; border: 1px solid var(--border-color);">
+            <label style="font-size: 13px; color: var(--text-secondary);">Số tiền muốn nạp (VNĐ):</label>
+            <input type="number" id="qr-amount" value="10000" min="1000" step="1000" placeholder="VD: 10000">
+
+            <label style="font-size: 13px; color: var(--text-secondary);">Nội dung chuyển khoản:</label>
+            <input type="text" id="qr-note" value="{suggest_note}" placeholder="Nhập nội dung chuyển khoản...">
+
+            <button type="button" onclick="generateVietQR()" style="width:100%; background:#00c853; color:#fff; border:none; padding:12px; border-radius:8px; font-weight:700; font-size:14px; cursor:pointer; margin-top:8px;">
+                TẠO MÃ QR NGAY
+            </button>
+        </div>
+
+        <div id="vietqr-box" style="background:#ffffff; color:#111827; border-radius:14px; padding:18px; margin-top:16px; text-align:center; box-shadow: 0 8px 24px rgba(0,0,0,0.35);">
+            <div style="font-weight:800; font-size:22px; letter-spacing:1px; color:#d90429; margin-bottom:8px;">
+                V<span style="font-size:16px;">IET</span>QR
+            </div>
+
+            <img id="vietqr-img" src="{default_qr_url}" alt="VietQR" style="width:100%; max-width:290px; border-radius:10px; display:block; margin:0 auto;">
+
+            <div style="background:#f3f4f6; border-radius:10px; padding:12px 14px; text-align:left; margin-top:14px; font-size:13px; line-height:1.7;">
+                <div>Ngân hàng: <b id="info-bank">{VIETQR_BANK_ID}</b></div>
+                <div>STK: <b id="info-stk">{VIETQR_ACCOUNT_NO}</b></div>
+                <div>Chủ TK: <b id="info-name">{VIETQR_ACCOUNT_NAME}</b></div>
+                <div>Số tiền: <b id="info-amount" style="color:#e11d48;">10.000đ</b></div>
+                <div>Nội dung: <b id="info-note" style="color:#2563eb;">{suggest_note}</b></div>
+            </div>
+
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-top:14px;">
+                <button type="button" onclick="copyVietQRLink()" style="background:#374151; color:#fff; border:none; padding:11px; border-radius:8px; font-weight:600; cursor:pointer;">
+                    Sao chép link ảnh
+                </button>
+                <a id="download-qr-btn" href="{default_qr_url}" download="vietqr-{curr_username}.png" target="_blank" style="background:#0d6efd; color:#fff; text-decoration:none; padding:11px; border-radius:8px; font-weight:600; display:flex; align-items:center; justify-content:center;">
+                    Tải ảnh QR
+                </a>
+            </div>
+        </div>
+
+        <form action="/nap-the" method="POST" style="margin-top: 22px; border-top: 1px dashed var(--border-color); padding-top: 18px;">
+            <h4 style="color: var(--accent); margin: 0 0 12px 0; font-size: 15px;">2. Gửi Thẻ Cào (Duyệt Tay)</h4>
+            <label style="font-size: 13px; color: var(--text-secondary);">Nhà mạng:</label>
+            <select name="telco"><option value="VIETTEL">Viettel</option><option value="MOBIFONE">Mobifone</option><option value="VINAPHONE">Vinaphone</option></select>
+            <label style="font-size: 13px; color: var(--text-secondary);">Mệnh giá:</label>
+            <select name="amount"><option value="10000">10.000 đ</option><option value="20000">20.000 đ</option><option value="50000">50.000 đ</option><option value="100000">100.000 đ</option><option value="200000">200.000 đ</option><option value="500000">500.000 đ</option></select>
+            <input type="text" name="code" placeholder="Mã thẻ cào" required>
+            <input type="text" name="serial" placeholder="Số Serial" required>
+            <button type="submit" class="btn rgb-btn" style="margin-top: 12px;">GỬI THẺ CÀO DUYỆT</button>
+        </form>
+    </div>
+    '''
 
   banner_html = '<div class="card" style="text-align: center; padding: 10px; border: 1px solid var(--primary); background: linear-gradient(180deg, rgba(255,71,87,0.05), var(--card-bg));"><img src="https://i.ibb.co/Z1Yck7SH/7475196962448704520-avatar-png.png" alt="Banner" style="width: 100%; max-height: 250px; object-fit: cover; border-radius: 10px;"></div>'
 
   content = banner_html + nap_html + f'<div style="display: grid; grid-template-columns: 1fr; gap: 20px;"><div><h2 class="rgb-text">🔥 DANH MỤC TÀI KHOẢN</h2><div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">{products_html}</div><h2 class="rgb-text" style="margin-top: 30px;">⚔️ DỊCH VỤ CÀY THUÊ UY TÍN</h2>{status_note_box}<div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">{cay_thue_html}</div></div><div><div class="card" style="border: 1px solid var(--accent); margin-bottom: 20px;"><h3 class="rgb-text" style="text-align: center; margin-top: 0;">🏆 TOP NẠP TIỀN</h3>{top_html}</div>{chat_html}</div></div>'
-  
-  content += """
+
+  content += f"""
   <script>
-  function buyProduct(productId, productName, productPrice) {
-      if (!confirm("Bạn có chắc chắn muốn mua sản phẩm: " + productName + " với giá " + productPrice.toLocaleString() + "đ không?")) {
+  const QR_BANK_ID = "{VIETQR_BANK_ID}";
+  const QR_ACCOUNT_NO = "{VIETQR_ACCOUNT_NO}";
+  const QR_ACCOUNT_NAME = "{VIETQR_ACCOUNT_NAME}";
+  const QR_TEMPLATE = "{VIETQR_TEMPLATE}";
+
+  function buildQrUrlClient(amount, note) {{
+      const amt = Math.max(0, parseInt(amount || 0, 10));
+      const cleanNote = encodeURIComponent((note || "").trim());
+      const cleanName = encodeURIComponent(QR_ACCOUNT_NAME.trim());
+      return `https://img.vietqr.io/image/${{QR_BANK_ID}}-${{QR_ACCOUNT_NO}}-${{QR_TEMPLATE}}.png?amount=${{amt}}&addInfo=${{cleanNote}}&accountName=${{cleanName}}`;
+  }}
+
+  function generateVietQR() {{
+      const amountVal = parseInt(document.getElementById("qr-amount").value || "0", 10);
+      const noteVal = document.getElementById("qr-note").value.trim() || "NAP TIEN";
+      const qrUrl = buildQrUrlClient(amountVal, noteVal);
+
+      document.getElementById("vietqr-img").src = qrUrl;
+      document.getElementById("info-amount").innerText = amountVal.toLocaleString("vi-VN") + "đ";
+      document.getElementById("info-note").innerText = noteVal;
+      document.getElementById("download-qr-btn").href = qrUrl;
+  }}
+
+  function copyVietQRLink() {{
+      const qrUrl = document.getElementById("vietqr-img").src;
+      if (navigator.clipboard && navigator.clipboard.writeText) {{
+          navigator.clipboard.writeText(qrUrl).then(() => {{
+              alert("Đã sao chép link ảnh VietQR!");
+          }}).catch(() => {{
+              prompt("Sao chép link ảnh bên dưới:", qrUrl);
+          }});
+      }} else {{
+          prompt("Sao chép link ảnh bên dưới:", qrUrl);
+      }}
+  }}
+
+  function buyProduct(productId, productName, productPrice) {{
+      if (!confirm("Bạn có chắc chắn muốn mua sản phẩm: " + productName + " với giá " + productPrice.toLocaleString() + "đ không?")) {{
           return;
-      }
-      fetch('/api/buy-product/' + productId, {
+      }}
+      fetch('/api/buy-product/' + productId, {{
           method: 'POST',
-          headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({})
-      })
+          headers: {{'Content-Type': 'application/json'}},
+          body: JSON.stringify({{}})
+      }})
       .then(res => res.json())
-      .then(data => {
-          if (data.success) {
+      .then(data => {{
+          if (data.success) {{
               alert("🎉 Mua thành công! Thông tin tài khoản:\\n\\n" + data.account_info + "\\n\\n(Thông tin đã được lưu vào lịch sử giao dịch)");
               window.location.reload();
-          } else {
+          }} else {{
               alert(data.message);
-          }
-      })
-      .catch(err => {
+          }}
+      }})
+      .catch(() => {{
           alert("Đã xảy ra lỗi kết nối!");
-      });
-  }
+      }});
+  }}
   </script>
   """
   return render_template_string(BASE_HTML, content=content, users=users)
+
 
 @app.route('/dat-cay-thue/<int:ct_id>', methods=['GET', 'POST'])
 def dat_cay_thue(ct_id):
@@ -390,15 +492,20 @@ def dat_cay_thue(ct_id):
   if request.method == 'POST':
     username_game = request.form.get('username_game', '').strip()
     password_game = request.form.get('password_game', '').strip()
-    note_game = request.form.get('note_game', '').strip()
     if not username_game or not password_game:
       flash('Nhập đủ tài khoản và mật khẩu game!')
     elif users[username]['balance'] < service['price']:
       flash('Số dư không đủ!')
     else:
       users[username]['balance'] -= service['price']
-      purchase_history.append({'user': username, 'product_name': f"Cày thuê: {service['name']}", 'account_details': f"TK: {username_game} | Pass: {password_game}"})
-      send_telegram_notification(f"⚔️ <b>Có đơn cày thuê!</b>\nUser: {username}\nGói: {service['name']}\nTK: {username_game} | Pass: {password_game}")
+      purchase_history.append({
+          'user': username,
+          'product_name': f"Cày thuê: {service['name']}",
+          'account_details': f"TK: {username_game} | Pass: {password_game}"
+      })
+      send_telegram_notification(
+          f"⚔️ <b>Có đơn cày thuê!</b>\nUser: {username}\nGói: {service['name']}\nTK: {username_game} | Pass: {password_game}"
+      )
       flash('Đặt đơn thành công!')
       return redirect(url_for('lich_su'))
   content = f"""
@@ -419,6 +526,7 @@ def dat_cay_thue(ct_id):
     </div>
     """
   return render_template_string(BASE_HTML, content=content, users=users)
+
 
 @app.route('/doi-mat-khau', methods=['GET', 'POST'])
 def doi_mat_khau():
@@ -450,6 +558,7 @@ def doi_mat_khau():
     """
   return render_template_string(BASE_HTML, content=content, users=users)
 
+
 @app.route('/api/buy-product/<int:product_id>', methods=['POST'])
 def api_buy_product(product_id):
   if 'username' not in session:
@@ -469,6 +578,7 @@ def api_buy_product(product_id):
   send_telegram_notification(f"🛒 <b>Mua acc thành công!</b>\nUser: {username}\nSP: {product['name']}\nAcc: {acc_info}")
   return jsonify({'success': True, 'account_info': acc_info})
 
+
 @app.route('/login', methods=['GET', 'POST'])
 def login():
   if request.method == 'POST':
@@ -482,6 +592,7 @@ def login():
     flash('Sai tài khoản hoặc mật khẩu!')
   content = '<div class="card" style="max-width: 420px; margin: auto; border: 1px solid var(--primary);"><h2 class="rgb-text" style="text-align: center;">ĐĂNG NHẬP</h2><form method="POST"><label style="font-size: 13px; color: var(--text-secondary);">Tài khoản:</label><input type="text" name="username" required><label style="font-size: 13px; color: var(--text-secondary);">Mật khẩu:</label><input type="password" name="password" required><button type="submit" class="btn rgb-btn" style="margin-top: 15px;">ĐĂNG NHẬP</button></form></div>'
   return render_template_string(BASE_HTML, content=content, users=users)
+
 
 @app.route('/register', methods=['GET', 'POST'])
 def register():
@@ -499,10 +610,12 @@ def register():
   content = '<div class="card" style="max-width: 420px; margin: auto;"><h2 class="rgb-text" style="text-align: center;">ĐĂNG KÝ</h2><form method="POST"><label style="font-size: 13px; color: var(--text-secondary);">Tài khoản:</label><input type="text" name="username" required><label style="font-size: 13px; color: var(--text-secondary);">Mật khẩu:</label><input type="password" name="password" required><button type="submit" class="btn rgb-btn" style="margin-top: 15px;">ĐĂNG KÝ</button></form></div>'
   return render_template_string(BASE_HTML, content=content, users=users)
 
+
 @app.route('/logout')
 def logout():
   session.clear()
   return redirect(url_for('index'))
+
 
 @app.route('/admin/delete/<int:product_id>')
 def delete_product(product_id):
@@ -513,6 +626,7 @@ def delete_product(product_id):
   flash('Đã xóa sản phẩm!')
   return redirect(url_for('index'))
 
+
 @app.route('/admin/delete-cay-thue/<int:ct_id>')
 def delete_cay_thue(ct_id):
   if 'username' not in session or session.get('role') != 'admin':
@@ -521,6 +635,7 @@ def delete_cay_thue(ct_id):
   cay_thue_services = [s for s in cay_thue_services if s['id'] != ct_id]
   flash('Đã xóa gói cày!')
   return redirect(url_for('admin'))
+
 
 @app.route('/admin/delete-private-acc/<int:acc_id>')
 def delete_private_acc(acc_id):
@@ -531,14 +646,35 @@ def delete_private_acc(acc_id):
   flash('Đã xóa ghi chú!')
   return redirect(url_for('admin'))
 
+
+@app.route('/admin/coupon/toggle/<int:coupon_id>', methods=['POST'])
+def toggle_coupon(coupon_id):
+  if 'username' not in session or session.get('role') != 'admin':
+    return redirect(url_for('index'))
+  for c in coupons_db:
+    if c['id'] == coupon_id:
+      c['is_active'] = not c.get('is_active', True)
+      flash('Đã cập nhật trạng thái mã giảm giá!')
+      break
+  return redirect(url_for('admin'))
+
+
 @app.route('/nap-the', methods=['POST'])
 def nap_the():
   if 'username' not in session:
     return redirect(url_for('login'))
-  cards_queue.append({'id': len(cards_queue)+1, 'user': session['username'], 'type': request.form['telco'], 'info': f"Seri: {request.form['serial']}", 'amount': int(request.form['amount']), 'status': 'Đang chờ Admin duyệt'})
+  cards_queue.append({
+      'id': len(cards_queue) + 1,
+      'user': session['username'],
+      'type': request.form['telco'],
+      'info': f"Seri: {request.form['serial']}",
+      'amount': int(request.form['amount']),
+      'status': 'Đang chờ Admin duyệt'
+  })
   send_telegram_notification(f"💳 <b>Thẻ cào mới!</b>\nUser: {session['username']}\nTrị giá: {int(request.form['amount']):,}đ")
   flash('Đã gửi thẻ chờ duyệt!')
   return redirect(url_for('index'))
+
 
 @app.route('/admin/duyet-the/<int:card_id>', methods=['POST'])
 def duyet_the(card_id):
@@ -553,6 +689,7 @@ def duyet_the(card_id):
       break
   return redirect(url_for('admin'))
 
+
 @app.route('/admin/huy-the/<int:card_id>', methods=['POST'])
 def huy_the(card_id):
   if 'username' not in session or session.get('role') != 'admin':
@@ -563,6 +700,7 @@ def huy_the(card_id):
       flash('Đã hủy thẻ!')
       break
   return redirect(url_for('admin'))
+
 
 @app.route('/lich-su')
 def lich_su():
@@ -577,6 +715,7 @@ def lich_su():
       history_html += f'<div class="card"><p style="margin: 0 0 5px 0; color: var(--text-secondary);"><b>Sản phẩm:</b> {h["product_name"]}</p><p style="margin: 0;"><b>Chi tiết tài khoản:</b> <span style="color: var(--success); font-weight: 600;">{h["account_details"]}</span></p></div>'
   return render_template_string(BASE_HTML, content=history_html, users=users)
 
+
 @app.route('/send-message', methods=['POST'])
 def send_message():
   if 'username' not in session:
@@ -586,6 +725,7 @@ def send_message():
     messages_db.append({'user': session['username'], 'sender': session['username'], 'message': msg})
     flash('Đã gửi tin nhắn!')
   return redirect(url_for('index'))
+
 
 @app.route('/admin', methods=['GET', 'POST'])
 def admin():
@@ -691,9 +831,8 @@ def admin():
       flash('Đã phản hồi khách!')
     return redirect(url_for('admin'))
 
-  visitors_html = ''.join([f'<div style="display: flex; justify-content: space-between; padding: 6px 0; border-bottom: 1px solid var(--border-color); font-size: 13px;"><span>🌐 IP: <b style="color: #70a1ff;">{v["ip"]}</b></span><span style="color: var(--accent);">{v["time"]}</span></div>' for v in visitors_history]) if visitors_history else '<p style="color: var(--text-secondary); font-size: 13px;">Chưa có lượt truy cập.</p>'
   private_accs_html = ''.join([f'<div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border-color); padding: 10px 0; font-size: 13px;"><div><b style="color: var(--success);">🎮 {acc["account"]}</b><br><span style="color: var(--accent);">📝 {acc["note"]}</span></div><a href="/admin/delete-private-acc/{acc["id"]}" class="btn-delete" onclick="return confirm(\'Xóa?\');">🗑️ XÓA</a></div>' for acc in private_cai_cuoc_db]) if private_cai_cuoc_db else '<p style="color: var(--text-secondary); font-size: 13px;">Sổ tay trống.</p>'
-  
+
   coupons_html = ''
   for c in coupons_db:
     coupons_html += f'<div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border-color); padding: 10px 0; font-size: 13px;"><span><b>{c["code"]}</b> (-{c["discount_amount"]:,.0f}đ)</span><form action="/admin/coupon/toggle/{c["id"]}" method="POST" style="margin:0;"><button type="submit" class="rgb-btn" style="padding: 4px 10px; border-radius: 4px; border:none; cursor:pointer;">{"Tắt" if c["is_active"] else "Bật"}</button></form></div>'
@@ -757,5 +896,6 @@ def admin():
   )
   return render_template_string(BASE_HTML, content=admin_content, users=users)
 
+
 if __name__ == '__main__':
-  app.run(host='0.0.0.0', port=5000)
+  app.run(host='0.0.0.0', port=int(os.environ.get('PORT', 5000)))
