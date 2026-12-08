@@ -2,6 +2,7 @@ from datetime import datetime
 import json
 import os
 import random
+import re
 import urllib.parse
 import urllib.request
 from flask import Flask, flash, jsonify, redirect, render_template_string, request, session, url_for
@@ -13,13 +14,17 @@ UPLOAD_FOLDER = 'static/uploads'
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
 app.config['UPLOAD_FOLDER'] = UPLOAD_FOLDER
 
-TELEGRAM_BOT_TOKEN = os.environ.get('TELEGRAM_BOT_TOKEN', '8818555905:AAGFfnQhNpSQ0jC20X5IsZ0WVAVQImJVkM4')
+TELEGRAM_BOT_TOKEN = os.environ.get('TELEGRAM_BOT_TOKEN', '9230453665:AAE_tHW3wXmCbeQkb3rHPXd51IDK6Wd_y60')
 TELEGRAM_CHAT_ID = os.environ.get('TELEGRAM_CHAT_ID', '8976860826')
 
 # Cấu hình tài khoản nhận VietQR (có thể đặt qua Environment trên Render)
 DEFAULT_BANK = os.environ.get('VIETQR_BANK', 'MB')
 DEFAULT_ACC_NO = os.environ.get('VIETQR_ACC_NO', '0383549256')
 DEFAULT_ACC_NAME = os.environ.get('VIETQR_ACC_NAME', 'NGUYEN VAN TIEN')
+
+# Cấu hình Web API Webhook tự động cộng tiền
+WEBHOOK_API_KEY = os.environ.get('BANK_WEBHOOK_API_KEY', 'tn_gaming_webhook_secret_2026')
+processed_tx_ids = set()
 
 
 def send_telegram_notification(message):
@@ -36,6 +41,25 @@ def send_telegram_notification(message):
       pass
   except Exception as e:
     print(f"Lỗi gửi Telegram: {e}")
+
+
+def extract_username_from_content(content: str, known_users: dict):
+  """Tách tên user từ nội dung CK dạng 'NAP PLAYER1' hoặc 'NAP_PLAYER1'."""
+  if not content:
+    return None
+  upper_text = content.upper()
+
+  match = re.search(r"\bNAP[_\-\s]*([A-Z0-9_]+)\b", upper_text)
+  if match:
+    candidate = match.group(1).lower()
+    if candidate in known_users:
+      return candidate
+
+  for uname in known_users:
+    if re.search(rf"\b{re.escape(uname.upper())}\b", upper_text):
+      return uname
+
+  return None
 
 
 users = {
@@ -175,7 +199,6 @@ BASE_HTML = """
             font-weight: 800;
         }
 
-        /* Header VIP */
         header {
             background: rgba(9, 13, 24, 0.88);
             backdrop-filter: blur(16px);
@@ -282,7 +305,6 @@ BASE_HTML = """
             box-shadow: 0 0 14px rgba(34, 211, 238, 0.25);
         }
 
-        /* Drawer Overlay & Sidebar */
         .drawer-backdrop {
             display: none;
             position: fixed;
@@ -354,7 +376,6 @@ BASE_HTML = """
             transform: translateX(-2px);
         }
 
-        /* Notice & Social Strip */
         .top-wrap {
             max-width: 1140px;
             margin: 14px auto 0 auto;
@@ -433,7 +454,6 @@ BASE_HTML = """
             font-size: 14px;
         }
 
-        /* Main Container & Cards */
         .container {
             padding: 14px;
             max-width: 1140px;
@@ -601,7 +621,6 @@ BASE_HTML = """
             font-weight: 800;
         }
 
-        /* Buttons & Forms */
         .btn {
             background: var(--grad-vip);
             color: #ffffff;
@@ -746,7 +765,6 @@ BASE_HTML = """
             text-align: left;
         }
 
-        /* VietQR VIP Card */
         .bank-locked-box {
             background: linear-gradient(135deg, rgba(16, 185, 129, 0.12), rgba(34, 211, 238, 0.08));
             border: 1px solid rgba(16, 185, 129, 0.32);
@@ -838,7 +856,6 @@ BASE_HTML = """
         .btn-download { background: #2563eb; color: #ffffff; }
         .btn-copy { background: #1e293b; color: #ffffff; }
 
-        /* Modal */
         .modal {
             display: none;
             position: fixed;
@@ -896,7 +913,6 @@ BASE_HTML = """
             background: var(--bg-void);
         }
 
-        /* Bottom Floating Nav */
         .bottom-nav {
             position: fixed;
             bottom: 10px;
@@ -1429,6 +1445,75 @@ def index():
 
   content += js_template
   return render_template_string(BASE_HTML, content=content, users=users)
+
+
+@app.route('/api/webhook/bank-topup', methods=['POST'])
+def webhook_bank_topup():
+  auth_header = request.headers.get('Authorization', '')
+  expected_token = f"Apikey {WEBHOOK_API_KEY}"
+  query_key = request.args.get('api_key', '')
+
+  if auth_header != expected_token and query_key != WEBHOOK_API_KEY:
+    return jsonify({'success': False, 'message': 'Unauthorized'}), 401
+
+  data = request.get_json(silent=True) or {}
+
+  tx_id = str(
+      data.get('id')
+      or data.get('transaction_id')
+      or data.get('referenceCode')
+      or ''
+  ).strip()
+  transfer_type = str(data.get('transferType', 'in')).lower().strip()
+  amount = data.get('transferAmount', data.get('amount', 0))
+  content = str(
+      data.get('content')
+      or data.get('description')
+      or data.get('memo')
+      or ''
+  ).strip()
+
+  if transfer_type and transfer_type != 'in':
+    return jsonify({'success': True, 'message': 'Bỏ qua giao dịch tiền ra'}), 200
+
+  try:
+    amount_int = int(float(amount))
+  except (TypeError, ValueError):
+    return jsonify({'success': False, 'message': 'Số tiền không hợp lệ'}), 400
+
+  if amount_int <= 0:
+    return jsonify({'success': False, 'message': 'Số tiền phải lớn hơn 0'}), 400
+
+  if tx_id and tx_id in processed_tx_ids:
+    return jsonify({'success': True, 'message': 'Giao dịch đã được xử lý trước đó'}), 200
+
+  username = extract_username_from_content(content, users)
+  if not username:
+    return jsonify({
+        'success': True,
+        'message': f'Không tìm thấy user khớp trong nội dung: {content}'
+    }), 200
+
+  users[username]['balance'] = users[username].get('balance', 0) + amount_int
+  users[username]['total_deposited'] = users[username].get('total_deposited', 0) + amount_int
+
+  if tx_id:
+    processed_tx_ids.add(tx_id)
+
+  send_telegram_notification(
+      f"✅ <b>Nạp VietQR tự động thành công — TN GAMING ROBLOX!</b>\n"
+      f"User: <b>{username}</b>\n"
+      f"Số tiền: <b>+{amount_int:,}đ</b>\n"
+      f"Số dư mới: <b>{users[username]['balance']:,}đ</b>\n"
+      f"Nội dung: <code>{content}</code>"
+  )
+
+  return jsonify({
+      'success': True,
+      'user': username,
+      'credited': amount_int,
+      'new_balance': users[username]['balance']
+  }), 200
 
 
 @app.route('/dat-cay-thue/<int:ct_id>', methods=['GET', 'POST'])
