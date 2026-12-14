@@ -1,12 +1,11 @@
 import os
+import time
 import sqlite3
 from flask import Flask, request, jsonify, Response
 
 app = Flask(__name__)
 
-# Đổi mã này qua biến môi trường ACCESS_PIN nếu muốn bảo mật cao hơn khi deploy
-ACCESS_PIN = os.environ.get("ACCESS_PIN", "2026")
-DB_PATH = os.environ.get("DB_PATH", "vault_notes.db")
+DB_PATH = os.environ.get("DB_PATH", "sync_board.db")
 
 
 def get_db():
@@ -19,115 +18,94 @@ def init_db():
     with get_db() as conn:
         conn.execute(
             """
-            CREATE TABLE IF NOT EXISTS slot_notes (
-                slot_no INTEGER PRIMARY KEY,
-                title TEXT NOT NULL DEFAULT '',
+            CREATE TABLE IF NOT EXISTS cloud_items (
+                slot_key TEXT PRIMARY KEY,
                 content TEXT NOT NULL DEFAULT '',
-                updated_by TEXT NOT NULL DEFAULT 'main',
+                source_device TEXT NOT NULL DEFAULT 'main',
                 updated_at INTEGER NOT NULL DEFAULT 0
             )
             """
         )
-        # Khởi tạo sẵn 5 ô số (1 -> 5) nếu bảng đang trống
-        existing = conn.execute("SELECT COUNT(*) AS cnt FROM slot_notes").fetchone()["cnt"]
+        existing = conn.execute("SELECT COUNT(*) AS cnt FROM cloud_items").fetchone()["cnt"]
         if existing == 0:
-            import time
             now = int(time.time())
-            for i in range(1, 6):
+            for i in range(1, 4):
                 conn.execute(
-                    "INSERT INTO slot_notes (slot_no, title, content, updated_by, updated_at) VALUES (?, ?, ?, ?, ?)",
-                    (i, f"Mục #{i}", "", "init", now),
+                    """
+                    INSERT INTO cloud_items (slot_key, content, source_device, updated_at)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (str(i), "", "main", now),
                 )
         conn.commit()
-
-
-def is_authorized(req):
-    if not ACCESS_PIN:
-        return True
-    pin = req.headers.get("X-Pin") or req.args.get("pin")
-    if not pin and req.is_json:
-        body = req.get_json(silent=True) or {}
-        pin = body.get("pin")
-    return str(pin or "") == str(ACCESS_PIN)
 
 
 @app.after_request
 def add_cors(response):
     response.headers["Access-Control-Allow-Origin"] = "*"
-    response.headers["Access-Control-Allow-Headers"] = "Content-Type, X-Pin"
-    response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, DELETE, OPTIONS"
+    response.headers["Access-Control-Allow-Headers"] = "Content-Type"
+    response.headers["Access-Control-Allow-Methods"] = "GET, POST, DELETE, OPTIONS"
     return response
 
 
-@app.route("/api/auth/verify", methods=["POST"])
-def verify_pin():
-    data = request.get_json(silent=True) or {}
-    pin = str(data.get("pin", ""))
-    if not ACCESS_PIN or pin == str(ACCESS_PIN):
-        return jsonify({"ok": True})
-    return jsonify({"ok": False, "error": "Sai mã PIN bảo mật"}), 401
-
-
-@app.route("/api/notes", methods=["GET"])
-def list_notes():
-    if not is_authorized(request):
-        return jsonify({"ok": False, "error": "Chưa mở khóa PIN"}), 401
+@app.route("/api/items", methods=["GET"])
+def get_items():
+    init_db()
     with get_db() as conn:
         rows = conn.execute(
-            "SELECT slot_no, title, content, updated_by, updated_at FROM slot_notes ORDER BY slot_no ASC"
+            """
+            SELECT slot_key, content, source_device, updated_at
+            FROM cloud_items
+            ORDER BY
+                CASE WHEN slot_key GLOB '[0-9]*' THEN CAST(slot_key AS INTEGER) ELSE 999999 END ASC,
+                slot_key ASC
+            """
         ).fetchall()
-    items = [dict(r) for r in rows]
-    return jsonify({"ok": True, "items": items})
+    return jsonify({"ok": True, "items": [dict(r) for r in rows]})
 
 
-@app.route("/api/notes/save", methods=["POST"])
-def save_note():
-    if not is_authorized(request):
-        return jsonify({"ok": False, "error": "Chưa mở khóa PIN"}), 401
-
-    import time
-
+@app.route("/api/items/save", methods=["POST"])
+def save_item():
+    init_db()
     data = request.get_json(silent=True) or {}
-    try:
-        slot_no = int(data.get("slot_no"))
-        if slot_no < 1 or slot_no > 999:
-            return jsonify({"ok": False, "error": "Số thứ tự không hợp lệ"}), 400
-    except (TypeError, ValueError):
-        return jsonify({"ok": False, "error": "Thiếu số thứ tự ô"}), 400
+    slot_key = str(data.get("slot_key") or "").strip()
+    if not slot_key:
+        return jsonify({"ok": False, "error": "Nhập số hoặc mã trước khi lưu"}), 400
 
-    title = str(data.get("title") or f"Mục #{slot_no}").strip()
     content = str(data.get("content") or "")
-    device_role = "cloud" if str(data.get("device_role", "")).lower() == "cloud" else "main"
+    source_device = "cloud" if str(data.get("source_device", "")).lower() == "cloud" else "main"
     now = int(time.time())
 
     with get_db() as conn:
         conn.execute(
             """
-            INSERT INTO slot_notes (slot_no, title, content, updated_by, updated_at)
-            VALUES (?, ?, ?, ?, ?)
-            ON CONFLICT(slot_no) DO UPDATE SET
-                title = excluded.title,
+            INSERT INTO cloud_items (slot_key, content, source_device, updated_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(slot_key) DO UPDATE SET
                 content = excluded.content,
-                updated_by = excluded.updated_by,
+                source_device = excluded.source_device,
                 updated_at = excluded.updated_at
             """,
-            (slot_no, title, content, device_role, now),
+            (slot_key, content, source_device, now),
         )
         conn.commit()
         row = conn.execute(
-            "SELECT slot_no, title, content, updated_by, updated_at FROM slot_notes WHERE slot_no = ?",
-            (slot_no,),
+            """
+            SELECT slot_key, content, source_device, updated_at
+            FROM cloud_items
+            WHERE slot_key = ?
+            """,
+            (slot_key,),
         ).fetchone()
 
     return jsonify({"ok": True, "item": dict(row)})
 
 
-@app.route("/api/notes/<int:slot_no>", methods=["DELETE"])
-def delete_note(slot_no):
-    if not is_authorized(request):
-        return jsonify({"ok": False, "error": "Chưa mở khóa PIN"}), 401
+@app.route("/api/items/<slot_key>", methods=["DELETE"])
+def delete_item(slot_key):
+    init_db()
     with get_db() as conn:
-        conn.execute("DELETE FROM slot_notes WHERE slot_no = ?", (slot_no,))
+        conn.execute("DELETE FROM cloud_items WHERE slot_key = ?", (slot_key,))
         conn.commit()
     return jsonify({"ok": True})
 
@@ -137,362 +115,249 @@ HTML_PAGE = """<!DOCTYPE html>
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>TN Vault Sync — Ghi Chú & Link Cloud</title>
+  <title>Cloud Sync — Ghi Số & Nội Dung</title>
   <style>
     :root {
-      --bg: #090d16;
-      --panel: #111827;
-      --panel-2: #172033;
-      --border: #263248;
+      --bg: #0b0f17;
+      --card: #131a26;
+      --card-2: #192232;
+      --border: #263247;
       --text: #f1f5f9;
       --muted: #94a3b8;
-      --accent: #38bdf8;
-      --accent-2: #818cf8;
-      --ok: #10b981;
-      --warn: #f59e0b;
-      --danger: #ef4444;
+      --blue: #38bdf8;
+      --green: #10b981;
+      --red: #ef4444;
     }
     * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
     body {
       margin: 0;
       min-height: 100vh;
-      background: radial-gradient(circle at top, #132038 0%, var(--bg) 55%);
+      background: var(--bg);
       color: var(--text);
-      padding: 16px;
+      padding: 14px;
     }
-    .app {
-      max-width: 720px;
+    .wrap {
+      max-width: 680px;
       margin: 0 auto;
     }
-    .topbar {
+    .header {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 12px 14px;
       display: flex;
       flex-wrap: wrap;
-      gap: 10px;
       align-items: center;
       justify-content: space-between;
-      background: var(--panel);
-      border: 1px solid var(--border);
-      border-radius: 16px;
-      padding: 14px 16px;
-      margin-bottom: 14px;
+      gap: 10px;
+      margin-bottom: 12px;
     }
-    .brand h1 {
+    .title-group h1 {
       margin: 0;
-      font-size: 18px;
-      color: var(--accent);
-      letter-spacing: 0.3px;
+      font-size: 17px;
+      color: var(--blue);
     }
-    .brand p {
-      margin: 3px 0 0;
+    .title-group p {
+      margin: 2px 0 0;
       font-size: 12px;
       color: var(--muted);
     }
-    .controls-row {
+    .toolbar {
       display: flex;
       flex-wrap: wrap;
       gap: 8px;
       align-items: center;
     }
-    .role-switch {
+    .device-switch {
       display: inline-flex;
       background: var(--bg);
       border: 1px solid var(--border);
-      border-radius: 10px;
-      padding: 3px;
+      border-radius: 9px;
+      padding: 2px;
     }
-    .role-btn {
+    .dev-btn {
       border: none;
       background: transparent;
       color: var(--muted);
-      padding: 6px 11px;
-      border-radius: 8px;
+      padding: 6px 10px;
+      border-radius: 7px;
       font-size: 12px;
       font-weight: 700;
       cursor: pointer;
     }
-    .role-btn.active {
-      background: linear-gradient(90deg, var(--accent), var(--accent-2));
-      color: #07101d;
+    .dev-btn.active {
+      background: var(--blue);
+      color: #06101a;
     }
     button {
-      cursor: pointer;
       border: none;
-      border-radius: 10px;
+      border-radius: 9px;
       font-weight: 600;
-      transition: transform 0.08s ease, opacity 0.15s ease;
+      cursor: pointer;
     }
-    button:active { transform: scale(0.98); }
-    .btn-ghost {
-      background: var(--panel-2);
+    .btn-refresh {
+      background: var(--card-2);
       color: var(--text);
       border: 1px solid var(--border);
-      padding: 8px 12px;
+      padding: 7px 11px;
       font-size: 12px;
-    }
-    .btn-primary {
-      background: linear-gradient(90deg, #0ea5e9, #6366f1);
-      color: #fff;
-      padding: 9px 14px;
-      font-size: 13px;
     }
     .btn-save {
-      background: linear-gradient(90deg, #10b981, #059669);
-      color: #fff;
-      padding: 9px 14px;
+      background: var(--green);
+      color: #04130d;
+      padding: 8px 14px;
       font-size: 13px;
+      font-weight: 700;
     }
-    .btn-open {
-      background: rgba(56, 189, 248, 0.14);
-      color: var(--accent);
-      border: 1px solid rgba(56, 189, 248, 0.35);
-      padding: 8px 11px;
-      font-size: 12px;
-      text-decoration: none;
-      border-radius: 10px;
-      display: inline-flex;
-      align-items: center;
-    }
-    .btn-danger {
+    .btn-del {
       background: rgba(239, 68, 68, 0.14);
       color: #fca5a5;
       border: 1px solid rgba(239, 68, 68, 0.35);
-      padding: 8px 11px;
+      padding: 7px 10px;
       font-size: 12px;
     }
-    .status-bar {
-      background: var(--panel);
+    .btn-copy {
+      background: var(--card-2);
+      color: var(--text);
       border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 10px 14px;
-      font-size: 12.5px;
-      color: var(--muted);
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 8px;
-      margin-bottom: 14px;
+      padding: 7px 10px;
+      font-size: 12px;
     }
-    .status-text.ok { color: #34d399; }
-    .status-text.warn { color: #fbbf24; }
-    .slots {
+    .quick-add {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 12px 14px;
+      margin-bottom: 12px;
+    }
+    .quick-row {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+    .num-input {
+      width: 110px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      color: var(--blue);
+      border-radius: 9px;
+      padding: 8px 10px;
+      font-size: 14px;
+      font-weight: 800;
+      outline: none;
+    }
+    .num-input:focus, .content-box:focus {
+      border-color: var(--blue);
+    }
+    .status-line {
+      font-size: 12px;
+      color: #34d399;
+      margin-bottom: 10px;
+      min-height: 17px;
+      padding: 0 2px;
+    }
+    .list {
       display: flex;
       flex-direction: column;
-      gap: 12px;
+      gap: 10px;
     }
-    .slot-card {
-      background: var(--panel);
+    .item-card {
+      background: var(--card);
       border: 1px solid var(--border);
-      border-radius: 16px;
-      padding: 14px;
-      box-shadow: 0 10px 24px rgba(0, 0, 0, 0.35);
+      border-radius: 14px;
+      padding: 12px 14px;
     }
-    .slot-header {
+    .item-top {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 10px;
-      margin-bottom: 10px;
+      gap: 8px;
+      margin-bottom: 8px;
     }
-    .slot-num-wrap {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      flex: 1;
-    }
-    .slot-badge {
-      min-width: 42px;
-      height: 34px;
-      border-radius: 10px;
-      background: rgba(56, 189, 248, 0.14);
-      border: 1px solid rgba(56, 189, 248, 0.4);
-      color: var(--accent);
-      font-weight: 800;
-      font-size: 15px;
-      display: flex;
+    .item-num {
+      display: inline-flex;
       align-items: center;
       justify-content: center;
+      min-width: 38px;
+      height: 30px;
+      padding: 0 8px;
+      border-radius: 8px;
+      background: rgba(56, 189, 248, 0.14);
+      border: 1px solid rgba(56, 189, 248, 0.4);
+      color: var(--blue);
+      font-weight: 800;
+      font-size: 14px;
     }
-    .slot-title-input {
-      flex: 1;
-      background: var(--bg);
-      border: 1px solid var(--border);
-      color: var(--text);
-      border-radius: 9px;
-      padding: 7px 10px;
-      font-size: 13px;
-      font-weight: 600;
-    }
-    .slot-meta {
+    .item-meta {
       font-size: 11px;
       color: var(--muted);
-      white-space: nowrap;
     }
-    .slot-content {
+    .content-box {
       width: 100%;
-      min-height: 78px;
+      min-height: 82px;
       background: var(--bg);
       border: 1px solid var(--border);
       color: var(--text);
-      border-radius: 12px;
-      padding: 10px 12px;
+      border-radius: 10px;
+      padding: 10px;
       font-size: 13.5px;
-      line-height: 1.5;
+      line-height: 1.45;
       resize: vertical;
       outline: none;
     }
-    .slot-content:focus, .slot-title-input:focus {
-      border-color: var(--accent);
-    }
-    .slot-actions {
+    .item-bottom {
       display: flex;
-      flex-wrap: wrap;
+      justify-content: flex-end;
       gap: 8px;
-      justify-content: space-between;
-      align-items: center;
-      margin-top: 10px;
-    }
-    .right-actions {
-      display: flex;
+      margin-top: 8px;
       flex-wrap: wrap;
-      gap: 8px;
-      align-items: center;
     }
-    /* Màn hình khóa PIN */
-    .lock-screen {
-      max-width: 380px;
-      margin: 70px auto;
-      background: var(--panel);
-      border: 1px solid var(--border);
-      border-radius: 18px;
-      padding: 24px;
-      text-align: center;
-      box-shadow: 0 18px 40px rgba(0, 0, 0, 0.55);
-    }
-    .lock-screen h2 {
-      margin: 0 0 8px;
-      font-size: 20px;
-      color: var(--accent);
-    }
-    .lock-screen p {
-      margin: 0 0 16px;
-      font-size: 13px;
-      color: var(--muted);
-    }
-    .lock-screen input {
-      width: 100%;
-      padding: 11px 12px;
-      border-radius: 10px;
-      border: 1px solid var(--border);
-      background: var(--bg);
-      color: var(--text);
-      font-size: 15px;
-      text-align: center;
-      letter-spacing: 3px;
-      margin-bottom: 12px;
-      outline: none;
-    }
-    .hidden { display: none !important; }
   </style>
 </head>
 <body>
-  <!-- Màn hình khóa riêng tư -->
-  <div class="lock-screen" id="lockScreen">
-    <h2>🔒 Khóa Riêng Tư</h2>
-    <p>Chỉ bạn mới có mã PIN để xem, ghi link và đồng bộ Cloud.</p>
-    <input type="password" id="pinInput" placeholder="Nhập mã PIN..." onkeydown="if(event.key==='Enter') unlockApp()" />
-    <button class="btn-primary" style="width: 100%;" onclick="unlockApp()">Mở Khóa</button>
-    <div id="lockError" style="color: #f87171; font-size: 12.5px; margin-top: 10px; min-height: 18px;"></div>
-  </div>
-
-  <!-- Giao diện chính -->
-  <div class="app hidden" id="mainApp">
-    <div class="topbar">
-      <div class="brand">
-        <h1>TN Vault Cloud</h1>
-        <p>Ghi số & link / ghi chú — Đồng bộ Máy chính ↔ Máy cloud</p>
+  <div class="wrap">
+    <div class="header">
+      <div class="title-group">
+        <h1>Cloud Sync</h1>
+        <p>Ghi số bất kỳ + nội dung bất kỳ • Sửa qua lại giữa Máy chính & Máy cloud</p>
       </div>
-      <div class="controls-row">
-        <div class="role-switch" title="Chọn thiết bị hiện tại">
-          <button type="button" class="role-btn active" id="roleMain" onclick="setRole('main')">Máy chính</button>
-          <button type="button" class="role-btn" id="roleCloud" onclick="setRole('cloud')">Máy cloud</button>
+      <div class="toolbar">
+        <div class="device-switch">
+          <button type="button" class="dev-btn active" id="btnMain" onclick="setDevice('main')">Máy chính</button>
+          <button type="button" class="dev-btn" id="btnCloud" onclick="setDevice('cloud')">Máy cloud</button>
         </div>
-        <button type="button" class="btn-primary" onclick="addNewSlot()">+ Thêm số</button>
-        <button type="button" class="btn-ghost" onclick="loadNotes(true)">Tải từ Cloud</button>
-        <button type="button" class="btn-ghost" onclick="lockApp()">Khóa</button>
+        <button type="button" class="btn-refresh" onclick="loadItems(true)">Tải lại</button>
       </div>
     </div>
 
-    <div class="status-bar">
-      <span class="status-text ok" id="statusText">Sẵn sàng đồng bộ.</span>
-      <span id="roleBadge" style="font-size: 11.5px; color: var(--accent); font-weight: 700;">Chế độ: MÁY CHÍNH</span>
+    <div class="quick-add">
+      <div class="quick-row">
+        <input type="text" id="newNum" class="num-input" placeholder="Số / Mã..." onkeydown="if(event.key==='Enter') createSlot()" />
+        <button type="button" class="btn-save" onclick="createSlot()">+ Thêm số</button>
+      </div>
     </div>
 
-    <div class="slots" id="slotsContainer"></div>
+    <div class="status-line" id="statusLine">Sẵn sàng.</div>
+
+    <div class="list" id="listBox"></div>
   </div>
 
   <script>
-    const PIN_KEY = "tn_vault_pin";
-    const ROLE_KEY = "tn_vault_role";
-    let currentPin = localStorage.getItem(PIN_KEY) || "";
-    let currentRole = localStorage.getItem(ROLE_KEY) || "main";
-    let notesCache = [];
+    let currentDevice = localStorage.getItem("sync_device") || "main";
+    let itemsCache = [];
 
-    function setStatus(msg, type = "ok") {
-      const el = document.getElementById("statusText");
+    function setStatus(msg, isErr = false) {
+      const el = document.getElementById("statusLine");
       el.innerText = msg;
-      el.className = "status-text " + type;
+      el.style.color = isErr ? "#f87171" : "#34d399";
     }
 
-    function setRole(role) {
-      currentRole = role === "cloud" ? "cloud" : "main";
-      localStorage.setItem(ROLE_KEY, currentRole);
-      document.getElementById("roleMain").classList.toggle("active", currentRole === "main");
-      document.getElementById("roleCloud").classList.toggle("active", currentRole === "cloud");
-      document.getElementById("roleBadge").innerText =
-        currentRole === "cloud" ? "Chế độ: MÁY CLOUD" : "Chế độ: MÁY CHÍNH";
-      setStatus(`Đã chuyển sang ${currentRole === "cloud" ? "Máy cloud" : "Máy chính"}.`);
-    }
-
-    async function unlockApp() {
-      const inputPin = document.getElementById("pinInput").value.trim();
-      const errEl = document.getElementById("lockError");
-      if (!inputPin) {
-        errEl.innerText = "Vui lòng nhập mã PIN.";
-        return;
-      }
-      try {
-        const res = await fetch("/api/auth/verify", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ pin: inputPin })
-        });
-        const data = await res.json();
-        if (data.ok) {
-          currentPin = inputPin;
-          localStorage.setItem(PIN_KEY, currentPin);
-          errEl.innerText = "";
-          showMainApp();
-          await loadNotes(true);
-        } else {
-          errEl.innerText = data.error || "Mã PIN không đúng.";
-        }
-      } catch (e) {
-        errEl.innerText = "Không kết nối được tới máy chủ.";
-      }
-    }
-
-    function lockApp() {
-      currentPin = "";
-      localStorage.removeItem(PIN_KEY);
-      document.getElementById("pinInput").value = "";
-      document.getElementById("mainApp").classList.add("hidden");
-      document.getElementById("lockScreen").classList.remove("hidden");
-    }
-
-    function showMainApp() {
-      document.getElementById("lockScreen").classList.add("hidden");
-      document.getElementById("mainApp").classList.remove("hidden");
-      setRole(currentRole);
+    function setDevice(dev) {
+      currentDevice = dev === "cloud" ? "cloud" : "main";
+      localStorage.setItem("sync_device", currentDevice);
+      document.getElementById("btnMain").classList.toggle("active", currentDevice === "main");
+      document.getElementById("btnCloud").classList.toggle("active", currentDevice === "cloud");
+      setStatus(`Đang ở ${currentDevice === "cloud" ? "Máy cloud" : "Máy chính"}.`);
     }
 
     function escapeHtml(str) {
@@ -503,191 +368,148 @@ HTML_PAGE = """<!DOCTYPE html>
         .replace(/"/g, "&quot;");
     }
 
-    function extractFirstUrl(text) {
-      const match = (text || "").match(/https?:\\/\\/[^\\s]+/i);
-      return match ? match[0] : "";
-    }
-
     function formatTime(ts) {
       if (!ts) return "";
-      const d = new Date(ts * 1000);
-      return d.toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit" });
+      return new Date(ts * 1000).toLocaleTimeString("vi-VN", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
     }
 
-    function renderNotes(items) {
-      notesCache = items;
-      const container = document.getElementById("slotsContainer");
+    function renderItems(items) {
+      itemsCache = items;
+      const box = document.getElementById("listBox");
       if (!items.length) {
-        container.innerHTML = `<div class="slot-card" style="text-align:center;color:var(--muted);">Chưa có ô số nào. Bấm <b>+ Thêm số</b> để tạo.</div>`;
+        box.innerHTML = `<div class="item-card" style="text-align:center;color:var(--muted);">Chưa có số nào. Nhập một số ở trên và bấm <b>+ Thêm số</b>.</div>`;
         return;
       }
 
-      container.innerHTML = items.map(item => {
-        const url = extractFirstUrl(item.content);
-        const byLabel = item.updated_by === "cloud" ? "Cloud" : "Máy chính";
-        const timeStr = formatTime(item.updated_at);
+      box.innerHTML = items.map((it, idx) => {
+        const who = it.source_device === "cloud" ? "Máy cloud" : "Máy chính";
+        const t = formatTime(it.updated_at);
         return `
-          <div class="slot-card" data-slot="${item.slot_no}">
-            <div class="slot-header">
-              <div class="slot-num-wrap">
-                <div class="slot-badge">${item.slot_no}</div>
-                <input
-                  type="text"
-                  class="slot-title-input"
-                  id="title-${item.slot_no}"
-                  value="${escapeHtml(item.title)}"
-                  placeholder="Tên gợi nhớ (tùy chọn)..."
-                />
-              </div>
-              <div class="slot-meta">Lưu bởi: <b>${byLabel}</b>${timeStr ? " • " + timeStr : ""}</div>
+          <div class="item-card">
+            <div class="item-top">
+              <div class="item-num">${escapeHtml(it.slot_key)}</div>
+              <div class="item-meta">Cập nhật từ <b>${who}</b>${t ? " lúc " + t : ""}</div>
             </div>
-
             <textarea
-              class="slot-content"
-              id="content-${item.slot_no}"
-              placeholder="Nhập link hoặc ghi chú bất kỳ cho số ${item.slot_no}..."
-            >${escapeHtml(item.content)}</textarea>
-
-            <div class="slot-actions">
-              <div>
-                ${url ? `<a class="btn-open" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer">Mở link ↗</a>` : `<span style="font-size:11.5px;color:var(--muted);">Ghi chú / Link</span>`}
-              </div>
-              <div class="right-actions">
-                <button type="button" class="btn-ghost" onclick="copySlot(${item.slot_no})">Copy</button>
-                <button type="button" class="btn-save" onclick="saveSlot(${item.slot_no})">Lưu & Lên Cloud</button>
-                <button type="button" class="btn-danger" onclick="deleteSlot(${item.slot_no})">Xóa</button>
-              </div>
+              class="content-box"
+              id="ta-${idx}"
+              placeholder="Ghi link, script, chữ hoặc bất kỳ thứ gì cho số ${escapeHtml(it.slot_key)}..."
+            >${escapeHtml(it.content)}</textarea>
+            <div class="item-bottom">
+              <button type="button" class="btn-copy" onclick="copyText(${idx})">Copy</button>
+              <button type="button" class="btn-save" onclick="saveItemByIndex(${idx})">Lưu</button>
+              <button type="button" class="btn-del" onclick="deleteItem('${escapeHtml(it.slot_key)}')">Xóa</button>
             </div>
           </div>
         `;
       }).join("");
     }
 
-    async function loadNotes(showToast = false) {
+    async function loadItems(showMsg = false) {
       try {
-        const res = await fetch("/api/notes", {
-          headers: { "X-Pin": currentPin }
-        });
-        if (res.status === 401) {
-          lockApp();
-          return;
-        }
+        const res = await fetch("/api/items");
         const data = await res.json();
         if (data.ok) {
-          renderNotes(data.items || []);
-          if (showToast) {
-            setStatus("Đã đồng bộ dữ liệu mới nhất từ Cloud.", "ok");
-          }
+          renderItems(data.items || []);
+          if (showMsg) setStatus("Đã tải dữ liệu mới nhất.");
         }
       } catch (e) {
-        setStatus("Lỗi khi tải dữ liệu từ Cloud.", "warn");
+        setStatus("Lỗi tải dữ liệu.", true);
       }
     }
 
-    async function saveSlot(slotNo) {
-      const titleEl = document.getElementById(`title-${slotNo}`);
-      const contentEl = document.getElementById(`content-${slotNo}`);
-      const title = titleEl ? titleEl.value.trim() : `Mục #${slotNo}`;
-      const content = contentEl ? contentEl.value : "";
-
-      setStatus(`Đang lưu số ${slotNo} lên Cloud...`, "warn");
-      try {
-        const res = await fetch("/api/notes/save", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "X-Pin": currentPin
-          },
-          body: JSON.stringify({
-            slot_no: slotNo,
-            title: title || `Mục #${slotNo}`,
-            content: content,
-            device_role: currentRole
-          })
-        });
-        const data = await res.json();
-        if (data.ok) {
-          await loadNotes(false);
-          setStatus(`Đã lưu số ${slotNo} (${currentRole === "cloud" ? "từ Máy cloud" : "từ Máy chính"}) — sẵn sàng đồng bộ.`, "ok");
-        } else {
-          setStatus(data.error || "Lưu thất bại.", "warn");
-        }
-      } catch (e) {
-        setStatus("Lỗi kết nối khi lưu lên Cloud.", "warn");
+    async function createSlot() {
+      const inp = document.getElementById("newNum");
+      const key = (inp.value || "").trim();
+      if (!key) {
+        setStatus("Hãy nhập một số bất kỳ trước.", true);
+        return;
       }
-    }
-
-    async function addNewSlot() {
-      const maxSlot = notesCache.reduce((max, it) => Math.max(max, Number(it.slot_no) || 0), 0);
-      const nextSlot = maxSlot + 1;
-      setStatus(`Đang tạo ô số ${nextSlot}...`, "warn");
       try {
-        const res = await fetch("/api/notes/save", {
+        const res = await fetch("/api/items/save", {
           method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "X-Pin": currentPin
-          },
+          headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            slot_no: nextSlot,
-            title: `Mục #${nextSlot}`,
+            slot_key: key,
             content: "",
-            device_role: currentRole
+            source_device: currentDevice
           })
         });
         const data = await res.json();
         if (data.ok) {
-          await loadNotes(false);
-          setStatus(`Đã thêm ô số ${nextSlot}.`, "ok");
+          inp.value = "";
+          await loadItems(false);
+          setStatus(`Đã thêm số ${key}.`);
+        } else {
+          setStatus(data.error || "Không thêm được.", true);
         }
       } catch (e) {
-        setStatus("Không thể thêm ô mới.", "warn");
+        setStatus("Lỗi kết nối.", true);
       }
     }
 
-    async function deleteSlot(slotNo) {
+    async function saveItemByIndex(idx) {
+      const item = itemsCache[idx];
+      const ta = document.getElementById(`ta-${idx}`);
+      if (!item || !ta) return;
+
       try {
-        const res = await fetch(`/api/notes/${slotNo}`, {
-          method: "DELETE",
-          headers: { "X-Pin": currentPin }
+        const res = await fetch("/api/items/save", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            slot_key: item.slot_key,
+            content: ta.value,
+            source_device: currentDevice
+          })
         });
         const data = await res.json();
         if (data.ok) {
-          await loadNotes(false);
-          setStatus(`Đã xóa ô số ${slotNo}.`, "ok");
+          await loadItems(false);
+          setStatus(`Đã lưu số ${item.slot_key} (${currentDevice === "cloud" ? "từ Máy cloud" : "từ Máy chính"}).`);
+        } else {
+          setStatus(data.error || "Lưu lỗi.", true);
         }
       } catch (e) {
-        setStatus("Lỗi khi xóa ô.", "warn");
+        setStatus("Lỗi kết nối khi lưu.", true);
       }
     }
 
-    function copySlot(slotNo) {
-      const contentEl = document.getElementById(`content-${slotNo}`);
-      if (!contentEl) return;
-      navigator.clipboard?.writeText(contentEl.value).then(() => {
-        setStatus(`Đã sao chép nội dung ô số ${slotNo}.`, "ok");
+    async function deleteItem(key) {
+      try {
+        const res = await fetch(`/api/items/${encodeURIComponent(key)}`, { method: "DELETE" });
+        const data = await res.json();
+        if (data.ok) {
+          await loadItems(false);
+          setStatus(`Đã xóa số ${key}.`);
+        }
+      } catch (e) {
+        setStatus("Lỗi khi xóa.", true);
+      }
+    }
+
+    function copyText(idx) {
+      const ta = document.getElementById(`ta-${idx}`);
+      if (!ta) return;
+      navigator.clipboard?.writeText(ta.value).then(() => {
+        setStatus("Đã copy nội dung.");
       }).catch(() => {
-        contentEl.select();
+        ta.select();
         document.execCommand("copy");
-        setStatus(`Đã sao chép nội dung ô số ${slotNo}.`, "ok");
+        setStatus("Đã copy nội dung.");
       });
     }
 
-    // Tự động làm mới nhẹ mỗi 15 giây để bắt thay đổi từ máy kia
+    // Tự đồng bộ mỗi 10 giây khi không đang gõ chữ
     setInterval(() => {
-      if (currentPin) {
-        const activeTag = document.activeElement?.tagName;
-        if (activeTag !== "TEXTAREA" && activeTag !== "INPUT") {
-          loadNotes(false);
-        }
+      const active = document.activeElement?.tagName;
+      if (active !== "TEXTAREA" && active !== "INPUT") {
+        loadItems(false);
       }
-    }, 15000);
+    }, 10000);
 
-    // Khởi động
-    if (currentPin) {
-      showMainApp();
-      loadNotes(true);
-    }
+    setDevice(currentDevice);
+    loadItems(true);
   </script>
 </body>
 </html>
